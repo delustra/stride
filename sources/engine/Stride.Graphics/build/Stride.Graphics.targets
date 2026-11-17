@@ -20,9 +20,9 @@
   <Target Name="_StrideCheckPortableGraphicsApi" BeforeTargets="BeforeBuild"
           Condition="'$(StridePlatformPortable)' == 'true' And ('$(OutputType)' == 'Exe' Or '$(OutputType)' == 'WinExe')">
     <Error Condition="'$(_StrideGraphicsApiRequested)' == ''"
-           Text="$(MSBuildProjectName) is an executable that names no platform: its framework $(TargetFramework) names no OS, and it sets neither StridePlatform nor a RuntimeIdentifier. Name its platform (a framework such as net10.0-windows, StridePlatform or RuntimeIdentifier), or set StrideGraphicsApi to Vulkan for one build that runs on every desktop OS." />
+           Text="$(MSBuildProjectName) is an executable that names no platform: its framework $(TargetFramework) names no OS, and it sets neither StridePlatform nor a RuntimeIdentifier. Name its platform (a framework such as net11.0-windows, StridePlatform or RuntimeIdentifier), or set StrideGraphicsApi to Vulkan for one build that runs on every desktop OS." />
     <Error Condition="'$(_StrideGraphicsApiRequested)' != '' And '$(_StrideGraphicsApiRequested)' != 'Vulkan'"
-           Text="$(MSBuildProjectName) names no platform, so it runs on every desktop OS, but its StrideGraphicsApi is $(_StrideGraphicsApiRequested), which they don't all have. Set StrideGraphicsApi to Vulkan, or name its platform (a framework such as net10.0-windows, StridePlatform or RuntimeIdentifier)." />
+           Text="$(MSBuildProjectName) names no platform, so it runs on every desktop OS, but its StrideGraphicsApi is $(_StrideGraphicsApiRequested), which they don't all have. Set StrideGraphicsApi to Vulkan, or name its platform (a framework such as net11.0-windows, StridePlatform or RuntimeIdentifier)." />
   </Target>
 
   <!-- Consume packages with StrideGraphicsApi -->

@@ -24,7 +24,7 @@ sources/launcher/
 │   ├── Assets/
 │   │   ├── Images/                Icons, banners, social links
 │   │   └── Localization/          Strings.resx, Urls.resx and .ja-JP variants
-│   ├── Stride.Launcher.csproj      net10.0; the .NET tool with -p:StrideLauncherTool=true
+│   ├── Stride.Launcher.csproj      net11.0; the .NET tool with -p:StrideLauncherTool=true
 │   └── Stride.Launcher.nuspec      The migration package, which swaps 6.x launchers to the bootstrapper
 ├── Stride.Launcher.Bootstrapper/  Windows bootstrapper (NativeAOT), installed as Stride.Launcher.exe
 └── Setup/

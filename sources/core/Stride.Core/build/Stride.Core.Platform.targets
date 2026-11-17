@@ -5,7 +5,7 @@
     RuntimeIdentifier are final. Imported once by Stride.Core.targets (projects that reference Stride's packages) and
     by Stride.Build.Sdk (Stride's own build), each import guarded by _StridePlatformDetected.
 
-    1. A framework that names an OS (net10.0-windows, -android, -ios, -macos, uap) gives that platform, whatever
+    1. A framework that names an OS (net11.0-windows, -android, -ios, -macos, uap) gives that platform, whatever
        StridePlatform says (_StrideCheckPlatform warns when it said another).
     2. Else the StridePlatform the project sets.
     3. Else the OS of the RuntimeIdentifier (win-*, linux-*, osx-*).

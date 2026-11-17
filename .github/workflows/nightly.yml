@@ -181,7 +181,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       - name: Install Workloads
         # The android workload of the image's VS can be for a newer .NET than the SDK used here (VS 18.12 has .NET 11's).
@@ -258,7 +258,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       - name: Push to the nightly feed
         shell: bash

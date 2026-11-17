@@ -71,7 +71,7 @@ public static class VSProjectHelper
     }
 
     /// <summary>The platform a project builds for, or <c>null</c> when its evaluation names none (a library, or a project not restored yet).</summary>
-    /// <remarks>A portable executable (net10.0 with no platform and no runtime identifier) runs on the machine that builds it: it gets the platform of this process.</remarks>
+    /// <remarks>A portable executable (net11.0 with no platform and no runtime identifier) runs on the machine that builds it: it gets the platform of this process.</remarks>
     public static PlatformType? GetPlatformTypeFromProject(MicrosoftProject project)
     {
         ArgumentNullException.ThrowIfNull(project);

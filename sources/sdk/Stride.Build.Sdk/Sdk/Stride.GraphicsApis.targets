@@ -15,9 +15,9 @@
     - StrideDefaultGraphicsApi: the first API the request names that this framework builds.
 
     | Framework                                          | Can build                        | Empty request | All                      |
-    | net10.0, net10.0-windows (built on and for Windows) | Direct3D11, Direct3D12, Vulkan, Null | Direct3D11 | Direct3D11, Direct3D12, Vulkan |
-    | net10.0 built on or for Linux or macOS              | Vulkan, Null                     | Vulkan        | Vulkan                   |
-    | Android, iOS, net10.0-macos                         | Vulkan                           | Vulkan        | Vulkan                   |
+    | net11.0, net11.0-windows (built on and for Windows) | Direct3D11, Direct3D12, Vulkan, Null | Direct3D11 | Direct3D11, Direct3D12, Vulkan |
+    | net11.0 built on or for Linux or macOS              | Vulkan, Null                     | Vulkan        | Vulkan                   |
+    | Android, iOS, net11.0-macos                         | Vulkan                           | Vulkan        | Vulkan                   |
     | UWP                                                 | Direct3D11                       | Direct3D11    | Direct3D11               |
 
     A single-API framework builds its API whatever the request names, so that one list serves a build with Android.

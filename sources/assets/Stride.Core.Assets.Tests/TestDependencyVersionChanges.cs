@@ -211,11 +211,11 @@ public class TestDependencyVersionChanges : IDisposable
     }
 
     private string PackageFile(string name, string version, string file)
-        => Path.Combine(packagesFolder, name.ToLowerInvariant(), version, "lib", "net10.0", file);
+        => Path.Combine(packagesFolder, name.ToLowerInvariant(), version, "lib", "net11.0", file);
 
     private string MoveToCheckout(string name, string path)
     {
-        var build = Path.Combine(directory, "checkout", name, "bin", "Debug", "net10.0", name + ".dll");
+        var build = Path.Combine(directory, "checkout", name, "bin", "Debug", "net11.0", name + ".dll");
         Directory.CreateDirectory(Path.GetDirectoryName(build)!);
         File.Move(path, build);
         return build;
@@ -235,7 +235,7 @@ public class TestDependencyVersionChanges : IDisposable
               </PropertyGroup>
               <ItemGroup Condition="false">
                 <Reference Include="{name}">
-                  <HintPath>$(StrideDevRoot)/{name}/bin/$(StrideDevConfiguration)/net10.0/{name}.dll</HintPath>
+                  <HintPath>$(StrideDevRoot)/{name}/bin/$(StrideDevConfiguration)/net11.0/{name}.dll</HintPath>
                 </Reference>
               </ItemGroup>
             </Project>
@@ -259,7 +259,7 @@ public class TestDependencyVersionChanges : IDisposable
     {
         var lockFile = new LockFile { Version = 3 };
         lockFile.PackageFolders.Add(new LockFileItem(packagesFolder + Path.DirectorySeparatorChar));
-        var target = new LockFileTarget { TargetFramework = NuGetFramework.Parse("net10.0") };
+        var target = new LockFileTarget { TargetFramework = NuGetFramework.Parse("net11.0") };
         foreach (var (name, version, files) in packages)
         {
             var nugetVersion = NuGetVersion.Parse(version);
@@ -267,7 +267,7 @@ public class TestDependencyVersionChanges : IDisposable
             lockFile.Libraries.Add(new LockFileLibrary { Name = name, Version = nugetVersion, Type = "package", Path = $"{name.ToLowerInvariant()}/{version}" });
             var library = new LockFileTargetLibrary { Name = name, Version = nugetVersion, Type = "package" };
             foreach (var file in files)
-                library.RuntimeAssemblies.Add(new LockFileItem($"lib/net10.0/{file}"));
+                library.RuntimeAssemblies.Add(new LockFileItem($"lib/net11.0/{file}"));
             target.Libraries.Add(library);
         }
         lockFile.Targets.Add(target);

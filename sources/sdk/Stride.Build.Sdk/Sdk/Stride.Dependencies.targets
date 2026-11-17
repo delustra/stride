@@ -110,7 +110,7 @@
       <_StrideIsNativeExecutable Condition="('$(OutputType)' == 'Exe' Or '$(OutputType)' == 'WinExe') And '$(TargetPlatformIdentifier)' != 'android' And '$(TargetFramework)' != ''">true</_StrideIsNativeExecutable>
       <_StridePullsNativeLibraries>$(_StrideIsNativeExecutable)</_StridePullsNativeLibraries>
       <_StridePullsNativeLibraries Condition="'$(StrideContainsAssetTypes)' == 'true' And ('$(TargetPlatformIdentifier)' == '' Or '$(TargetPlatformIdentifier)' == 'Windows') And '$(TargetFramework)' != ''">true</_StridePullsNativeLibraries>
-      <!-- A net10.0 executable runs on every desktop OS, or on those it keeps the NuGet natives of; a library, where the
+      <!-- A net11.0 executable runs on every desktop OS, or on those it keeps the NuGet natives of; a library, where the
            asset compiler of this build runs -->
       <_StridePulledNativeRuntimes>$(_StrideNativeRuntimes)</_StridePulledNativeRuntimes>
       <_StridePulledNativeRuntimes Condition="'$(_StrideIsNativeExecutable)' == 'true' And '$(TargetPlatformIdentifier)' == ''">win|linux|osx|unix</_StridePulledNativeRuntimes>

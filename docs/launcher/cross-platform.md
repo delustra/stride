@@ -1,6 +1,6 @@
 # Cross-platform notes
 
-The launcher is an Avalonia 12 application for `net10.0`, the same [.NET tool](packaging.md#the-net-tool) on every OS, with a package per RID: `win-x64`, `win-arm64`, `linux-x64` and `osx-arm64`. This file lists the code paths that behave differently per OS and what the remaining gaps are.
+The launcher is an Avalonia 12 application for `net11.0`, the same [.NET tool](packaging.md#the-net-tool) on every OS, with a package per RID: `win-x64`, `win-arm64`, `linux-x64` and `osx-arm64`. This file lists the code paths that behave differently per OS and what the remaining gaps are.
 
 ## Executable shape
 

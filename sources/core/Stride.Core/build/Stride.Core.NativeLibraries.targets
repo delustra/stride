@@ -98,8 +98,8 @@
   </ItemGroup>
 
   <!-- A desktop app built with no runtime identifier gets the runtimes/<rid>/ assets of every platform, mobile
-       included. Keep only those of the OS families it can run on. A portable app (net10.0 with no StridePlatform)
-       and a net10.0 tooling host such as the asset compiler run on every desktop OS. 'dotnet publish -r' is not
+       included. Keep only those of the OS families it can run on. A portable app (net11.0 with no StridePlatform)
+       and a net11.0 tooling host such as the asset compiler run on every desktop OS. 'dotnet publish -r' is not
        affected: it selects one RID already. _StrideKeptRuntimes is empty when nothing is trimmed. -->
   <Target Name="_StrideComputeKeptRuntimes" Condition="'$(StrideTrimRuntimeAssets)' == 'true' And '$(RuntimeIdentifier)' == ''">
     <PropertyGroup>

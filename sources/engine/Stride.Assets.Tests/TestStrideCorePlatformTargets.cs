@@ -33,8 +33,8 @@ namespace Stride.Assets.Tests
         [Fact]
         public void ProjectWithoutPlatformIsPortable()
         {
-            // A plain library (net10.0, no runtime identifier) runs on every desktop OS
-            var project = Evaluate(new() { ["TargetFramework"] = "net10.0" });
+            // A plain library (net11.0, no runtime identifier) runs on every desktop OS
+            var project = Evaluate(new() { ["TargetFramework"] = "net11.0" });
 
             Assert.Equal("", project.GetPropertyValue("StridePlatform"));
             Assert.Equal("true", project.GetPropertyValue("StridePlatformPortable"));
@@ -46,18 +46,18 @@ namespace Stride.Assets.Tests
         [InlineData("osx-arm64", "macOS")]
         public void RuntimeIdentifierGivesThePlatform(string runtimeIdentifier, string expected)
         {
-            var project = Evaluate(new() { ["TargetFramework"] = "net10.0", ["RuntimeIdentifier"] = runtimeIdentifier });
+            var project = Evaluate(new() { ["TargetFramework"] = "net11.0", ["RuntimeIdentifier"] = runtimeIdentifier });
 
             Assert.Equal(expected, project.GetPropertyValue("StridePlatform"));
             Assert.Equal("", project.GetPropertyValue("StridePlatformPortable"));
         }
 
         [Theory]
-        [InlineData("net10.0-windows", "Windows")]
-        [InlineData("net10.0-windows10.0.19041.0", "Windows")]
-        [InlineData("net10.0-android", "Android")]
-        [InlineData("net10.0-ios", "iOS")]
-        [InlineData("net10.0-macos", "macOS")]
+        [InlineData("net11.0-windows", "Windows")]
+        [InlineData("net11.0-windows10.0.19041.0", "Windows")]
+        [InlineData("net11.0-android", "Android")]
+        [InlineData("net11.0-ios", "iOS")]
+        [InlineData("net11.0-macos", "macOS")]
         public void FrameworkGivesThePlatform(string targetFramework, string expected)
         {
             Assert.Equal(expected, Evaluate(new() { ["TargetFramework"] = targetFramework }).GetPropertyValue("StridePlatform"));
@@ -66,7 +66,7 @@ namespace Stride.Assets.Tests
         [Fact]
         public void ProjectPlatformWinsOverRuntimeIdentifier()
         {
-            var project = Evaluate(new() { ["TargetFramework"] = "net10.0", ["StridePlatform"] = "Linux", ["RuntimeIdentifier"] = "win-x64" });
+            var project = Evaluate(new() { ["TargetFramework"] = "net11.0", ["StridePlatform"] = "Linux", ["RuntimeIdentifier"] = "win-x64" });
 
             Assert.Equal("Linux", project.GetPropertyValue("StridePlatform"));
         }
@@ -76,7 +76,7 @@ namespace Stride.Assets.Tests
         [InlineData("Android", "Android", false)]
         public void FrameworkWinsOverProjectPlatform(string stridePlatform, string expected, bool warns)
         {
-            var project = Evaluate(new() { ["TargetFramework"] = "net10.0-android", ["StridePlatform"] = stridePlatform });
+            var project = Evaluate(new() { ["TargetFramework"] = "net11.0-android", ["StridePlatform"] = stridePlatform });
             var logger = new BuildLogger();
 
             Assert.True(project.Build(["_StrideCheckPlatform"], [logger]));
@@ -91,7 +91,7 @@ namespace Stride.Assets.Tests
         [InlineData("Library", null, null)]
         public void PortableExecutableMustAskForVulkan(string outputType, string graphicsApi, string error)
         {
-            var properties = new Dictionary<string, string> { ["TargetFramework"] = "net10.0", ["OutputType"] = outputType };
+            var properties = new Dictionary<string, string> { ["TargetFramework"] = "net11.0", ["OutputType"] = outputType };
             if (graphicsApi is not null)
                 properties["StrideGraphicsApi"] = graphicsApi;
             var project = Evaluate(properties, withGraphics: true);
@@ -107,7 +107,7 @@ namespace Stride.Assets.Tests
         [Fact]
         public void ExecutableWithPlatformTakesItsDefaultGraphicsApi()
         {
-            var project = Evaluate(new() { ["TargetFramework"] = "net10.0", ["OutputType"] = "Exe", ["StridePlatform"] = "Windows" }, withGraphics: true);
+            var project = Evaluate(new() { ["TargetFramework"] = "net11.0", ["OutputType"] = "Exe", ["StridePlatform"] = "Windows" }, withGraphics: true);
 
             Assert.True(project.Build(["_StrideCheckPortableGraphicsApi"], [new BuildLogger()]));
             Assert.Equal("Direct3D11", project.GetPropertyValue("StrideGraphicsApi"));
@@ -118,7 +118,7 @@ namespace Stride.Assets.Tests
         {
             var expected = OperatingSystem.IsLinux() ? "Linux" : OperatingSystem.IsMacOS() ? "macOS" : "Windows";
 
-            Assert.Equal(expected, Evaluate(new() { ["TargetFramework"] = "net10.0-android" }).GetPropertyValue("StrideHostPlatform"));
+            Assert.Equal(expected, Evaluate(new() { ["TargetFramework"] = "net11.0-android" }).GetPropertyValue("StrideHostPlatform"));
         }
 
         private ProjectInstance Evaluate(Dictionary<string, string> properties, bool withGraphics = false)

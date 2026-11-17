@@ -6,7 +6,7 @@
        -r win-arm64, which needs the MSVC linker (and its ARM64 tools for win-arm64) and vswhere.exe on PATH. -->
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <AssemblyName>Stride.Launcher</AssemblyName>
     <RootNamespace>Stride.Launcher.Bootstrapper</RootNamespace>

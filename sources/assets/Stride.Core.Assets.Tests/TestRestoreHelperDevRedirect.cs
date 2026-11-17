@@ -15,11 +15,11 @@ namespace Stride.Core.Assets.Tests;
 public class TestRestoreHelperDevRedirect : IDisposable
 {
     private const string Name = "Stride.ConnectionRouter";
-    private const string LibAssembly = "lib/net10.0-windows7.0/Stride.ConnectionRouter.dll";
+    private const string LibAssembly = "lib/net11.0-windows7.0/Stride.ConnectionRouter.dll";
 
     private readonly string root = Path.Combine(Path.GetTempPath(), "StrideRestoreHelperTests", Guid.NewGuid().ToString("N"));
 
-    private string CheckoutAssembly => Path.Combine(root, "checkout", "sources", "tools", Name, "bin", "Debug", "net10.0-windows", Name + ".dll");
+    private string CheckoutAssembly => Path.Combine(root, "checkout", "sources", "tools", Name, "bin", "Debug", "net11.0-windows", Name + ".dll");
 
     [Fact]
     public void TheCheckoutBuildReplacesTheLibOfTheStub()
@@ -39,7 +39,7 @@ public class TestRestoreHelperDevRedirect : IDisposable
         var assemblies = RestoreHelper.ListAssemblies(CreateLockFile());
 
         var assembly = Assert.Single(assemblies);
-        Assert.EndsWith(Path.Combine("lib", "net10.0-windows7.0", Name + ".dll"), assembly);
+        Assert.EndsWith(Path.Combine("lib", "net11.0-windows7.0", Name + ".dll"), assembly);
     }
 
     public void Dispose()
@@ -64,7 +64,7 @@ public class TestRestoreHelperDevRedirect : IDisposable
               </PropertyGroup>
               <ItemGroup Condition="false">
                 <Reference Include="{Name}">
-                  <HintPath>$(StrideDevRoot)/sources/tools/{Name}/bin/$(StrideDevConfiguration)/net10.0-windows/{Name}.dll</HintPath>
+                  <HintPath>$(StrideDevRoot)/sources/tools/{Name}/bin/$(StrideDevConfiguration)/net11.0-windows/{Name}.dll</HintPath>
                 </Reference>
               </ItemGroup>
             </Project>
