@@ -117,7 +117,7 @@ jobs:
             -m -nr:false `
             -v:m -p:WarningLevel=0 `
             -p:StridePlatforms=Windows%3BLinux `
-            -p:StrideGraphicsApiDependentBuildAll=true `
+            -p:StrideGraphicsApis=All `
             -p:StrideSign=false `
             -p:StrideBuildPrerequisitesInstaller=false `
             -p:StrideNativeBuildMode=Clang
