@@ -10,6 +10,11 @@ name: Publish (Crafter feed)
 
 on:
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Upload every package again, also the ones the feed already lists (after a push that failed half way: its index can list a package whose file is missing).'
+        default: false
+        type: boolean
   workflow_call:
     secrets:
       R2_ACCESS_KEY_ID:
@@ -60,6 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           dotnet tool install --tool-path .sleet Sleet --version 7.2.0
-          .sleet/sleet push packages -c .github/sleet.json -s crafter --skip-existing
+          if [ "${{ inputs.force }}" = "true" ]; then existing=--force; else existing=--skip-existing; fi
+          .sleet/sleet push packages -c .github/sleet.json -s crafter $existing
           .sleet/sleet retention prune -c .github/sleet.json -s crafter --stable 3 --prerelease 5
           echo "::notice title=Feed::$VERSION on https://nuget.delustra.com/index.json"
