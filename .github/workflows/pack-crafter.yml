@@ -19,7 +19,7 @@
 #       https://github.com/delustra/stride/releases/download/engine-packages-<ref>/manifest.json
 #
 # The package version is the ref's MajorMinor.Patch with the prerelease suffix
-# -<version-suffix>.<run number> (4.5.0-dev.42), never the committed NuGetVersionSuffix, so no
+# -<version-suffix>.<run number> (4.5.7-crafter.42), never the committed NuGetVersionSuffix, so no
 # two runs publish the same version.
 #
 # Consume it from the CrafterDudes repo root:
@@ -40,8 +40,8 @@ on:
         default: 'crafter'
         type: string
       version-suffix:
-        description: 'Stem of the prerelease suffix, no leading dash; the run number is appended (dev -> 4.5.0-dev.42, which the game floats to).'
-        default: 'dev'
+        description: 'Tag of the custom build, no leading dash; the run number is appended (crafter -> 4.5.7-crafter.42). A word starting with dev makes it a local build for the launcher and the CLI.'
+        default: 'crafter'
         type: string
 
 concurrency:
@@ -92,7 +92,7 @@ jobs:
           $f = 'sources/shared/SharedAssemblyInfo.cs'
           $s = Get-Content $f -Raw
           $stem = '${{ inputs.version-suffix }}'
-          if (-not $stem) { $stem = 'dev' }
+          if (-not $stem) { $stem = 'crafter' }
           $suffix = "-$stem.${{ github.run_number }}"
           if ($s -notmatch 'NuGetVersionSuffix = ".*?";') {
             echo "::error::No NuGetVersionSuffix line in $f"
