@@ -10,7 +10,7 @@
 # this file onto them.
 #
 # Per run it produces, for that ref:
-#   - Actions artifact  stride-packages-<ref>-<version>   (needs auth to download)
+#   - Actions artifact  stride-packages-<ref slug>-<version>   (needs auth to download)
 #   - Release assets on the per-ref prerelease tag `engine-packages-<ref>`:
 #       stride-packages.zip   the nupkgs + manifest.json
 #       manifest.json         version / ref / sha / run, readable without downloading the zip
@@ -73,9 +73,10 @@ jobs:
             echo "::error::The ref input is empty"
             exit 1
           fi
-          # Tag-safe slug: refs like feature/foo would otherwise nest the release tag.
+          # Slug: a / in feature/foo would nest the release tag, and is not allowed in an artifact name.
           SLUG=$(echo "$REF" | sed 's#[^A-Za-z0-9._-]#-#g')
           echo "ref=$REF" >> "$GITHUB_OUTPUT"
+          echo "slug=$SLUG" >> "$GITHUB_OUTPUT"
           echo "tag=engine-packages-$SLUG" >> "$GITHUB_OUTPUT"
           echo "::notice title=Target::$REF -> engine-packages-$SLUG"
 
@@ -178,7 +179,7 @@ jobs:
       - name: Upload NuGet packages (artifact)
         uses: actions/upload-artifact@v7
         with:
-          name: stride-packages-${{ steps.target.outputs.ref }}-${{ steps.manifest.outputs.version }}
+          name: stride-packages-${{ steps.target.outputs.slug }}-${{ steps.manifest.outputs.version }}
           path: bin/packages/*.nupkg
           if-no-files-found: error
 
