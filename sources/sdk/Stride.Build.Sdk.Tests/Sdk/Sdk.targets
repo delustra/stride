@@ -16,7 +16,7 @@
        has the "Maui" ProjectCapability. The string is a tag VS matches via MEF metadata — VS
        doesn't validate that the project actually uses MAUI. No MAUI workload, packages, or SDK
        imports needed; just this capability + a platform-suffixed desktop TFM (covered above on
-       Windows host by the net11.0-windows injection). -->
+       Windows host by the net10.0-windows injection). -->
   <ItemGroup Condition="$(_StrideTestPlatforms.Contains(';Android;')) Or $(_StrideTestPlatforms.Contains(';iOS;'))">
     <ProjectCapability Include="Maui" />
   </ItemGroup>
@@ -60,10 +60,10 @@
     <_StrideTestRuntimeIdentifierPlatform Condition="$(StrideTestRuntimeIdentifier.StartsWith('ios-')) Or $(StrideTestRuntimeIdentifier.StartsWith('iossimulator-'))">iOS</_StrideTestRuntimeIdentifierPlatform>
   </PropertyGroup>
 
-  <!-- A test that names no platform still has one. net11.0 + Game in the test platforms: Game, so that the host-loadable
-       library framework gets its own output folder (bin/Tests/.../Game-Vulkan/) instead of colliding with net11.0-macos
+  <!-- A test that names no platform still has one. net10.0 + Game in the test platforms: Game, so that the host-loadable
+       library framework gets its own output folder (bin/Tests/.../Game-Vulkan/) instead of colliding with net10.0-macos
        on a Mac. Game is suppressed when a runnable host (Linux/macOS/Windows-without-mobile) is also in the list: the
-       runnable's net11.0 .dll is already host-loadable by CompilerApp. Otherwise a desktop test runs where it is built:
+       runnable's net10.0 .dll is already host-loadable by CompilerApp. Otherwise a desktop test runs where it is built:
        the desktop OS of StrideTestRuntimeIdentifier, else of the machine that builds. -->
   <PropertyGroup>
     <StridePlatform Condition=" '$(StrideTargetFramework)' == '$(StrideFramework)' And $(_StrideTestPlatforms.Contains(';Game;')) And !$(_StrideTestPlatforms.Contains(';Linux;')) And !$(_StrideTestPlatforms.Contains(';macOS;')) And !($(_StrideTestPlatforms.Contains(';Windows;')) And !($(_StrideTestPlatforms.Contains(';Android;')) Or $(_StrideTestPlatforms.Contains(';iOS;')))) ">Game</StridePlatform>
@@ -351,7 +351,7 @@
        Custom metadata can't be read in ItemGroup conditions outside a Target (MSB4191), so this
        Update runs inside a target with BeforeTargets="AssignProjectConfiguration" — the first
        step in PrepareProjectReferencesDependsOn, ahead of every PR dispatch target. -->
-  <!-- StrideCompilerSkipBuild is set on the meta's shadow-host TFM (net11.0) inner build to skip
+  <!-- StrideCompilerSkipBuild is set on the meta's shadow-host TFM (net10.0) inner build to skip
        its own asset compile. As a propagated global it leaks into suites' iOS/Android inner builds
        and skips _StrideEnsureCompilerAppPacked there too — StrideCompileAsset then errors with
        "Stride AssetCompiler could not be found". Strip unconditionally at eval time (so NuGet

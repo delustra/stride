@@ -2,7 +2,7 @@
 
 The Stride Launcher is the entry point end users run after installing Stride. It is an Avalonia MVVM application that manages the locally installed Stride versions (download, update, uninstall), exposes recent projects and VSIX extensions for Visual Studio, surfaces release notes, news and documentation, and finally starts the selected version of Game Studio.
 
-The launcher's sources live in [sources/launcher/](../../sources/launcher/). The application itself is [Stride.Launcher](../../sources/launcher/Stride.Launcher/), built against `net11.0`. It is distributed as a .NET tool (`Stride.Launcher`, command `stride-launcher`) on Windows, Linux and macOS. On Windows, an Advanced Installer setup installs a bootstrapper that installs and starts the tool.
+The launcher's sources live in [sources/launcher/](../../sources/launcher/). The application itself is [Stride.Launcher](../../sources/launcher/Stride.Launcher/), built against `net10.0`. It is distributed as a .NET tool (`Stride.Launcher`, command `stride-launcher`) on Windows, Linux and macOS. On Windows, an Advanced Installer setup installs a bootstrapper that installs and starts the tool.
 
 ## Big picture
 

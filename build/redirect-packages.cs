@@ -783,7 +783,7 @@ static void ProcessPackage(string pkgPath, string pkgId, ProjectInfo projInfo, D
     // Analyzers the package ships that are built in this checkout (a generator, or a dependency of one
     // packed beside it): the targets below redirect them like the DLL, so a generator change reaches
     // consumers on their next build. The dev DLL is looked up in the project's bin/<configuration>/<tfm>
-    // folders (netstandard2.0 for a classic analyzer, net11.0 for Stride's generators and their
+    // folders (netstandard2.0 for a classic analyzer, net10.0 for Stride's generators and their
     // dependencies); not built yet, or no matching project, and the package's copy stays.
     var analyzers = zip.Entries
         .Where(e => e.FullName.StartsWith("analyzers/", StringComparison.OrdinalIgnoreCase) && e.FullName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
@@ -962,7 +962,7 @@ static string GenerateRedirectProps(string pkgId, ProjectInfo projInfo, string s
 
     // A runtime resolver has no TargetFramework to pick a folder with: the folder is chosen here
     var hintPath = projInfo.IsGraphicsDependent
-        ? $"$(StrideDevRoot)/{relProjDir}/bin/$(StrideDevConfiguration)/net11.0/$(StrideGraphicsApi)/{projInfo.AssemblyName}.dll"
+        ? $"$(StrideDevRoot)/{relProjDir}/bin/$(StrideDevConfiguration)/net10.0/$(StrideGraphicsApi)/{projInfo.AssemblyName}.dll"
         : $"$(StrideDevRoot)/{relProjDir}/bin/$(StrideDevConfiguration)/{RuntimeTfm(projInfo.ProjectDir, configuration, projInfo.AssemblyName)}/{projInfo.AssemblyName}.dll";
 
     return $"""
@@ -1006,13 +1006,13 @@ static string GenerateRedirectTargets(string pkgId, ProjectInfo projInfo, string
     var relProjDir = Path.GetRelativePath(strideRoot, projInfo.ProjectDir).Replace('\\', '/');
     var gfxSeg = projInfo.IsGraphicsDependent ? "/$(StrideGraphicsApi)" : "";
     // Redirect to the in-tree bin DLL matching the consumer's TFM when that project produced one
-    // (e.g. net11.0-windows brings WinForms/WPF, net11.0-ios its iOS bits), else the portable net11.0
+    // (e.g. net10.0-windows brings WinForms/WPF, net10.0-ios its iOS bits), else the portable net10.0
     // build. $(TargetFramework) is the short form, which matches the bin folder name; Exists() makes
     // it self-correcting per project/TFM.
-    var portableDll = $"$(StrideDevRoot)/{relProjDir}/bin/$(StrideDevConfiguration)/net11.0{gfxSeg}/{projInfo.AssemblyName}.dll";
+    var portableDll = $"$(StrideDevRoot)/{relProjDir}/bin/$(StrideDevConfiguration)/net10.0{gfxSeg}/{projInfo.AssemblyName}.dll";
     var tfmDll = $"$(StrideDevRoot)/{relProjDir}/bin/$(StrideDevConfiguration)/$(TargetFramework){gfxSeg}/{projInfo.AssemblyName}.dll";
     // Fall back to the no-graphics-API TFM layout when the gfx-segmented dll is absent (e.g. iOS,
-    // which has no per-API subdir), rather than the host net11.0 portable build.
+    // which has no per-API subdir), rather than the host net10.0 portable build.
     var tfmDllNoGfx = $"$(StrideDevRoot)/{relProjDir}/bin/$(StrideDevConfiguration)/$(TargetFramework)/{projInfo.AssemblyName}.dll";
 
     // Replace dots with underscores in target/property names; MSBuild rejects dotted target names.
@@ -1026,8 +1026,8 @@ static string GenerateRedirectTargets(string pkgId, ProjectInfo projInfo, string
 
             <PropertyGroup>
               <_StrideDev_{{safeId}}_DevDll>{{portableDll}}</_StrideDev_{{safeId}}_DevDll>
-              <_StrideDev_{{safeId}}_DevDll Condition="'$(TargetFramework)' != 'net11.0' And Exists('{{tfmDll}}')">{{tfmDll}}</_StrideDev_{{safeId}}_DevDll>
-              <_StrideDev_{{safeId}}_DevDll Condition="'$(TargetFramework)' != 'net11.0' And !Exists('{{tfmDll}}') And Exists('{{tfmDllNoGfx}}')">{{tfmDllNoGfx}}</_StrideDev_{{safeId}}_DevDll>
+              <_StrideDev_{{safeId}}_DevDll Condition="'$(TargetFramework)' != 'net10.0' And Exists('{{tfmDll}}')">{{tfmDll}}</_StrideDev_{{safeId}}_DevDll>
+              <_StrideDev_{{safeId}}_DevDll Condition="'$(TargetFramework)' != 'net10.0' And !Exists('{{tfmDll}}') And Exists('{{tfmDllNoGfx}}')">{{tfmDllNoGfx}}</_StrideDev_{{safeId}}_DevDll>
             </PropertyGroup>
 
             <!-- Match by NuGetPackageId AND Filename: some packages ship sibling DLLs in their
@@ -1121,14 +1121,14 @@ static string? BuiltTfm(string projectDir, string configuration, string assembly
         .FirstOrDefault();
 }
 
-// The bin/<configuration>/<tfm> folder of <assemblyName>.dll for the runtime resolvers: net11.0 when built (also
-// when the project builds more TFMs), else the one built, else net11.0 (not built yet: the resolver then loads lib/).
+// The bin/<configuration>/<tfm> folder of <assemblyName>.dll for the runtime resolvers: net10.0 when built (also
+// when the project builds more TFMs), else the one built, else net10.0 (not built yet: the resolver then loads lib/).
 static string RuntimeTfm(string projectDir, string configuration, string assemblyName)
 {
     var bin = Path.Combine(projectDir, "bin", configuration);
-    if (File.Exists(Path.Combine(bin, "net11.0", assemblyName + ".dll")))
-        return "net11.0";
-    return BuiltTfm(projectDir, configuration, assemblyName) ?? "net11.0";
+    if (File.Exists(Path.Combine(bin, "net10.0", assemblyName + ".dll")))
+        return "net10.0";
+    return BuiltTfm(projectDir, configuration, assemblyName) ?? "net10.0";
 }
 
 // One block per analyzer the package ships and this checkout builds: the checkout's DLL replaces

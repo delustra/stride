@@ -49,7 +49,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 11.0.x
+          dotnet-version: 10.0.x
 
       - name: Download the candidate
         if: ${{ inputs.candidate-artifact != '' }}
@@ -120,7 +120,7 @@ jobs:
     steps:
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 11.0.x
+          dotnet-version: 10.0.x
 
       - uses: actions/download-artifact@v8
         with:

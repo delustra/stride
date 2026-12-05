@@ -66,7 +66,7 @@ public class NuGetConsumerTests
     }
 
     /// <summary>
-    /// A net11.0 game that names no platform and no runtime identifier, and asks for Vulkan, is portable: it gets the
+    /// A net10.0 game that names no platform and no runtime identifier, and asks for Vulkan, is portable: it gets the
     /// native libraries of every desktop OS and the Vulkan engine, and its content compiles and loads. The game is a copy
     /// of the Consumer fixture without its plugin (a scene of its own and a package reference).
     /// </summary>
@@ -82,7 +82,7 @@ public class NuGetConsumerTests
             File.WriteAllText(Path.Combine(caseDir, "Consumer.csproj"), """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
-                    <TargetFramework>net11.0</TargetFramework>
+                    <TargetFramework>net10.0</TargetFramework>
                     <OutputType>Exe</OutputType>
                     <RootNamespace>Consumer</RootNamespace>
                     <Nullable>enable</Nullable>
@@ -99,7 +99,7 @@ public class NuGetConsumerTests
             File.WriteAllText(Path.Combine(gameDir, "Consumer.Game.csproj"), """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
-                    <TargetFramework>net11.0</TargetFramework>
+                    <TargetFramework>net10.0</TargetFramework>
                     <RootNamespace>Consumer</RootNamespace>
                     <Nullable>enable</Nullable>
                     <StrideContainsAssetTypes>false</StrideContainsAssetTypes>
@@ -134,7 +134,7 @@ public class NuGetConsumerTests
             var result = ConsumerBuild.Run(Path.Combine(caseDir, "Consumer.csproj"), caseDir, output, timeoutMin: 10, $"-p:StrideEngineVersion={version}");
             Assert.True(result.ExitCode == 0, $"Portable consumer build exited with {result.ExitCode}");
 
-            var binDir = Path.Combine(caseDir, "bin", "Debug", "net11.0");
+            var binDir = Path.Combine(caseDir, "bin", "Debug", "net10.0");
             var runtimes = Directory.GetDirectories(Path.Combine(binDir, "runtimes")).Select(dir => Path.GetFileName(dir)!).ToList();
             string[] desktopPrefixes = ["win", "linux", "osx", "unix"];
             Assert.All(new[] { "win", "linux", "osx" }, prefix => Assert.Contains(runtimes, rid => rid.StartsWith(prefix, StringComparison.Ordinal)));
@@ -146,7 +146,7 @@ public class NuGetConsumerTests
             Assert.Contains("Vortice.Vulkan.dll", File.ReadAllText(Path.Combine(binDir, "Consumer.deps.json")));
             using (var graphicsPackage = ZipFile.OpenRead(Path.Combine(TestEnvironment.BinPackages(), $"Stride.Graphics.{version}.nupkg")))
             {
-                if (graphicsPackage.GetEntry("lib/net11.0/Vulkan/Stride.Graphics.dll") is { } vulkanGraphics)
+                if (graphicsPackage.GetEntry("lib/net10.0/Vulkan/Stride.Graphics.dll") is { } vulkanGraphics)
                 {
                     using var packed = new MemoryStream();
                     using (var stream = vulkanGraphics.Open())
@@ -185,7 +185,7 @@ public class NuGetConsumerTests
             File.WriteAllText(Path.Combine(caseDir, "Consumer.csproj"), """
                 <Project Sdk="Microsoft.NET.Sdk">
                   <PropertyGroup>
-                    <TargetFramework>net11.0</TargetFramework>
+                    <TargetFramework>net10.0</TargetFramework>
                     <OutputType>Exe</OutputType>
                     <StridePlatform Condition="$([MSBuild]::IsOSPlatform('Windows'))">Windows</StridePlatform>
                     <StridePlatform Condition="$([MSBuild]::IsOSPlatform('Linux'))">Linux</StridePlatform>
@@ -201,7 +201,7 @@ public class NuGetConsumerTests
 
             var version = TestEnvironment.ResolveStrideVersion();
             var project = Path.Combine(caseDir, "Consumer.csproj");
-            var depsFile = Path.Combine(caseDir, "bin", "Debug", "net11.0", "Consumer.deps.json");
+            var depsFile = Path.Combine(caseDir, "bin", "Debug", "net10.0", "Consumer.deps.json");
 
             string Build(string api)
             {

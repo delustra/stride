@@ -27,7 +27,7 @@
   <Target Name="_StrideCollectPackAssetsInputs" DependsOnTargets="_StrideGetPackAssetsCommand;_StrideInferEditorToolkit;_StrideResolveCompanionProjects">
     <!-- The host-loadable assembly of the package (its own dll under lib/<tfm>/): the host build only
          (_StrideHostFramework: the plain netX.0 one, else a net*-windows*), as the build manifest does. The lib folder
-         of a single-framework Windows package names the platform version (net11.0-windows7.0). -->
+         of a single-framework Windows package names the platform version (net10.0-windows7.0). -->
     <PropertyGroup Condition="'$(StrideContainsAssetTypes)' == 'true'">
       <_StrideHostAssetAssemblyTfm>$(_StrideHostFramework)</_StrideHostAssetAssemblyTfm>
       <_StrideHostAssetAssemblyTfm Condition="'$(TargetFrameworks)' == '' And $(TargetFramework.EndsWith('-windows')) And '$(TargetPlatformVersion)' != ''">$(TargetFramework)$(TargetPlatformVersion)</_StrideHostAssetAssemblyTfm>

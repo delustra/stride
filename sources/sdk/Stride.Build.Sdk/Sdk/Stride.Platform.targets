@@ -43,7 +43,7 @@
   <!-- ================================================================ -->
   <!-- .NET Runtime Defines -->
   <!-- ================================================================ -->
-  <PropertyGroup Condition="$(TargetFramework.StartsWith('$(StrideFramework)'))">
+  <PropertyGroup Condition="$(TargetFramework.StartsWith('net10'))">
     <StrideNETRuntimeDefines>STRIDE_RUNTIME_CORECLR</StrideNETRuntimeDefines>
   </PropertyGroup>
 

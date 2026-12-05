@@ -46,7 +46,7 @@
     <PackageReference Include="Mono.Cecil" />
     <PackageReference Include="SSH.NET" />
     <Reference Include="Stride.Core.AssemblyProcessor">
-      <HintPath Condition="$(TargetFramework.StartsWith('$(StrideFramework)'))">..\..\..\deps\AssemblyProcessor\netstandard2.0\Stride.Core.AssemblyProcessor.dll</HintPath>
+      <HintPath Condition="$(TargetFramework.StartsWith('net10'))">..\..\..\deps\AssemblyProcessor\netstandard2.0\Stride.Core.AssemblyProcessor.dll</HintPath>
     </Reference>
   </ItemGroup>
   <ItemGroup>
@@ -250,7 +250,7 @@
   </Target>
   <Target Name="_StrideIncludeArm64GameStudio" DependsOnTargets="_GetBuildOutputFilesWithTfm;_StrideCreateArm64AppHost">
     <PropertyGroup>
-      <!-- NuGet's folder name: net11.0-windows -> net11.0-windows7.0 -->
+      <!-- NuGet's folder name: net10.0-windows -> net10.0-windows7.0 -->
       <_StrideArm64ToolsFolder>tools/$(TargetFramework)/win-arm64</_StrideArm64ToolsFolder>
       <_StrideArm64ToolsFolder Condition="'$(TargetPlatformVersion)' != '' and !$(TargetFramework.EndsWith($(TargetPlatformVersion)))">tools/$(TargetFramework)$(TargetPlatformVersion)/win-arm64</_StrideArm64ToolsFolder>
     </PropertyGroup>

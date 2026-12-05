@@ -10,7 +10,7 @@ User-facing entry points to a Stride install:
 
 The launcher is the entry point that end users run after installing Stride. It manages the installed Stride versions (download, update, uninstall), exposes recent projects, VSIX extensions for Visual Studio, release notes, news, and documentation, and finally starts the selected version of Game Studio.
 
-It is an [Avalonia](https://avaloniaui.net/) MVVM application for `net11.0`, distributed as a .NET tool (`Stride.Launcher`, command `stride-launcher`) on Windows, Linux and macOS. On Windows, an [Advanced Installer](https://www.advancedinstaller.com/) setup (`StrideSetup`, for first installs) installs a small bootstrapper that installs a .NET SDK and the tool when they are missing, then starts it. Users of the CLI start it with `stride launcher`.
+It is an [Avalonia](https://avaloniaui.net/) MVVM application for `net10.0`, distributed as a .NET tool (`Stride.Launcher`, command `stride-launcher`) on Windows, Linux and macOS. On Windows, an [Advanced Installer](https://www.advancedinstaller.com/) setup (`StrideSetup`, for first installs) installs a small bootstrapper that installs a .NET SDK and the tool when they are missing, then starts it. Users of the CLI start it with `stride launcher`.
 
 ## Project layout
 

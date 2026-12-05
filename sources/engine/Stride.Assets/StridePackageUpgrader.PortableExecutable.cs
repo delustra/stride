@@ -41,7 +41,7 @@ namespace Stride.Assets
                 return;
             if (hostPlatform == PlatformType.Windows && tfm.IsImported)
             {
-                context.UnitFailed(context.ProjectFullPath.ToOSPath(), $"the executable gets its framework {tfm.EvaluatedValue} from an imported file, and it names no platform: an executable must name its platform now (net11.0-windows), or set StrideGraphicsApi to Vulkan to run on every desktop OS. Change it there.");
+                context.UnitFailed(context.ProjectFullPath.ToOSPath(), $"the executable gets its framework {tfm.EvaluatedValue} from an imported file, and it names no platform: an executable must name its platform now (net10.0-windows), or set StrideGraphicsApi to Vulkan to run on every desktop OS. Change it there.");
                 return;
             }
 
@@ -54,7 +54,7 @@ namespace Stride.Assets
             }
             else
             {
-                // .NET has no framework for Linux, and Stride's macOS executables use net11.0 too
+                // .NET has no framework for Linux, and Stride's macOS executables use net10.0 too
                 var platform = hostPlatform.ToString();
                 if (entries.Length == 1)
                 {

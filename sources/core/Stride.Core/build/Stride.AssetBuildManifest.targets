@@ -325,8 +325,8 @@
 
     <!-- The asset compiler loads host builds: non-host manifests reference their host-TFM
          sibling (which carries the HostAssemblies entry) instead of naming assemblies. A consumer's
-         sibling is built here: a head references the nearest framework only (a net11.0-windows head, the
-         net11.0-windows build of a net11.0;net11.0-windows library). The engine source tree builds every
+         sibling is built here: a head references the nearest framework only (a net10.0-windows head, the
+         net10.0-windows build of a net10.0;net10.0-windows library). The engine source tree builds every
          framework, with global properties of its own (graphics API builds) that a Build from here would
          not match: a second build of the same output. A mobile-only project has none: no host loads it. -->
     <Warning Condition="'$(StrideContainsAssetTypes)' == 'true' And '$(_StrideHostFramework)' == ''"

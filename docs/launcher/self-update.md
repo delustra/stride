@@ -101,10 +101,10 @@ A start during the update would run the old version while `dotnet tool update` r
 
 ### A new .NET major
 
-The tool targets `net11.0` and runs on any newer .NET (`RollForward=Major`). It ships no .NET, so a version that needs a newer one reaches a user only once that user has its SDK.
+The tool targets `net10.0` and runs on any newer .NET (`RollForward=Major`). It ships no .NET, so a version that needs a newer one reaches a user only once that user has its SDK.
 
-1. **Add the new TFM**, e.g. `net11.0;net12.0`. Users with only SDK 11 keep getting updates. Check first, with a local feed, that `dotnet tool update` takes the highest TFM of the RID packages that the SDK supports.
-2. **Drop the old TFM late**, after its .NET is out of support (November 2028 for .NET 11). Stride versions on the new .NET need its SDK anyway, to build games.
+1. **Add the new TFM**, e.g. `net10.0;net12.0`. Users with only SDK 10 keep getting updates. Check first, with a local feed, that `dotnet tool update` takes the highest TFM of the RID packages that the SDK supports.
+2. **Drop the old TFM late**, after its .NET is out of support (November 2028 for .NET 10). Stride versions on the new .NET need its SDK anyway, to build games.
 3. **In the release that drops it**, set `requires-dotnet` to the new major (see [Update rules](#update-rules)).
 
 Before step 3, the launcher should get the SDK ready one release ahead, so that the update goes through at once. This is not built yet:

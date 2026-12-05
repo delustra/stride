@@ -93,7 +93,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 11.0.x
+          dotnet-version: 10.0.x
 
       # The versions the build will use (the build also rejects one NuGet can't order). Before a deploy: a release built
       # again, or a pre-release of an already released X.Y.Z (it would sort below that release), means the version wasn't bumped.
@@ -292,7 +292,7 @@ jobs:
 
       - uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: 11.0.x
+          dotnet-version: 10.0.x
 
       - name: Download launcher artifacts
         uses: actions/download-artifact@v8
