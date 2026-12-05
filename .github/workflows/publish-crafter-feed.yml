@@ -1,0 +1,61 @@
+# Publishes the packages of the newest Pack (Crafter) build of the crafter ref, the assets of the
+# release engine-packages-crafter, to the NuGet feed https://nuget.delustra.com/index.json: a Sleet
+# feed in the R2 bucket crafter-nuget (.github/sleet.json). The Stride launcher and
+# `stride sdk install --tag crafter` find the builds there, and the game floats to the newest one.
+#
+# Pack (Crafter) runs it after each build of the crafter ref. Run it by hand to publish that build again:
+#   gh workflow run publish-crafter-feed.yml -R delustra/stride --ref crafter
+
+name: Publish (Crafter feed)
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      R2_ACCESS_KEY_ID:
+        required: true
+      R2_SECRET_ACCESS_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  Feed:
+    name: Publish to nuget.delustra.com
+    runs-on: ubuntu-latest
+    # Two pushes at once could overwrite each other's index files
+    concurrency:
+      group: crafter-nuget-feed
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/sleet.json
+          sparse-checkout-cone-mode: false
+
+      - name: Download the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release download engine-packages-crafter -R "${{ github.repository }}" -p stride-packages.zip -p manifest.json
+          unzip -q stride-packages.zip '*.nupkg' -d packages
+          echo "VERSION=$(jq -r .version manifest.json)" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      # The first push creates the feed. --skip-existing: Stride.CrashReporter has a version of its own,
+      # the same in many builds. The prune then keeps the 5 newest builds of each package.
+      - name: Push
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          dotnet tool install --tool-path .sleet Sleet --version 7.2.0
+          .sleet/sleet push packages -c .github/sleet.json -s crafter --skip-existing
+          .sleet/sleet retention prune -c .github/sleet.json -s crafter --stable 3 --prerelease 5
+          echo "::notice title=Feed::$VERSION on https://nuget.delustra.com/index.json"

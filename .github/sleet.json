@@ -3,10 +3,12 @@
     {
       "name": "crafter",
       "type": "s3",
-      "provider": "r2",
       "bucketName": "crafter-nuget",
       "serviceURL": "https://06ebe3157e9e8d93b748865257d7ad93.r2.cloudflarestorage.com",
+      "path": "https://nuget.delustra.com/",
       "baseURI": "https://nuget.delustra.com/",
+      "disablePayloadSigning": true,
+      "compress": false,
       "accessKeyId": "$R2_ACCESS_KEY_ID$",
       "secretAccessKey": "$R2_SECRET_ACCESS_KEY$"
     }
