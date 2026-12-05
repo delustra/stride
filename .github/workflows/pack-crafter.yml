@@ -17,6 +17,9 @@
 #     Tokenless, constant URLs (this fork is public):
 #       https://github.com/delustra/stride/releases/download/engine-packages-<ref>/stride-packages.zip
 #       https://github.com/delustra/stride/releases/download/engine-packages-<ref>/manifest.json
+#   - For the crafter ref only (unless the feed input is off): the packages on the NuGet feed
+#     https://nuget.delustra.com/index.json, a Sleet feed in the R2 bucket crafter-nuget
+#     (.github/sleet.json), where the Stride launcher and `stride sdk install --tag crafter` find them.
 #
 # The package version is the ref's MajorMinor.Patch with the prerelease suffix
 # -<version-suffix>.<run number> (4.5.7-crafter.42), never the committed NuGetVersionSuffix, so no
@@ -43,6 +46,10 @@ on:
         description: 'Tag of the custom build, no leading dash; the run number is appended (crafter -> 4.5.7-crafter.42). A word starting with dev makes it a local build for the launcher and the CLI.'
         default: 'crafter'
         type: string
+      feed:
+        description: 'Publish the packages to https://nuget.delustra.com (only when ref is crafter: the game floats to the newest build there).'
+        default: true
+        type: boolean
 
 concurrency:
   group: pack-crafter-${{ inputs.ref }}
@@ -55,6 +62,9 @@ jobs:
   Pack:
     name: Pack
     runs-on: windows-2025-vs2026
+    outputs:
+      version: ${{ steps.manifest.outputs.version }}
+      artifact: stride-packages-${{ steps.target.outputs.ref }}-${{ steps.manifest.outputs.version }}
     steps:
       - name: Resolve target ref
         id: target
@@ -197,3 +207,43 @@ jobs:
           \`\`\`
           scripts\\stride.bat sync ${{ steps.target.outputs.ref }}
           \`\`\`"
+
+  # The feed has its own concurrency group: two pushes at once could overwrite each other's index files.
+  # Only the crafter ref publishes, since every machine that builds the game takes the newest build of the feed.
+  Feed:
+    name: Publish to nuget.delustra.com
+    needs: Pack
+    if: inputs.feed && inputs.ref == 'crafter'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: crafter-nuget-feed
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github/sleet.json
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.Pack.outputs.artifact }}
+          path: packages
+
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+
+      # The first push creates the feed. --skip-existing: Stride.CrashReporter has a version of its own,
+      # the same in many builds. The prune then keeps the 5 newest builds of each package.
+      - name: Push
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          dotnet tool install --tool-path .sleet Sleet --version 7.2.0
+          .sleet/sleet push packages -c .github/sleet.json -s crafter --skip-existing
+          .sleet/sleet retention prune -c .github/sleet.json -s crafter --stable 3 --prerelease 5
+          echo "::notice title=Feed::${{ needs.Pack.outputs.version }} on https://nuget.delustra.com/index.json"
