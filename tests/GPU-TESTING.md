@@ -33,13 +33,13 @@ This sets `STRIDE_TESTS_GPU=1`, which skips software rendering. Note that GPU re
 
 [Lavapipe](https://docs.mesa3d.org/drivers/llvmpipe.html) is Mesa's CPU-based Vulkan driver (the Vulkan front-end of `llvmpipe`). The `Stride.Dependencies.Lavapipe` NuGet package provides the software-Vulkan driver (`vulkan_lvp.dll` and its ICD JSON) for Windows (x64 and arm64), Linux x64 and macOS arm64, built from Mesa source in `.github/workflows/dep-lavapipe.yml`.
 
-Gold images are stored under `tests/baselines/<TestProject>/Windows.Vulkan/Lavapipe/` (and `Linux.Vulkan/Lavapipe/`, plus `Android.Vulkan/Lavapipe-LinuxHost/` and `Lavapipe-WindowsHost/` for the emulator).
+Gold images are stored under `tests/baselines/<TestProject>/Windows.Vulkan/Lavapipe/` (and `Linux.Vulkan/Lavapipe/`, plus `Android.Vulkan/Lavapipe-LinuxHost/` for the emulator, which CI runs on a Linux host).
 
 Lavapipe is included automatically when the build holds Vulkan. When software rendering is active (the default), the test framework invokes the package's module initializer, which sets `VK_DRIVER_FILES` so the Vulkan loader picks Lavapipe — no registry or environment setup needed locally. This path is desktop-only (Windows/Linux/macOS); Android and iOS get Vulkan from the emulator/device.
 
 ### macOS / iOS — MoltenVK
 
-macOS defaults to the **real GPU** via [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Vulkan-on-Metal), since that's the real-world Apple renderer; its gold lives under `macOS.Vulkan/MoltenVK/` and per-chip buckets like `macOS.Vulkan/Apple M4/`. Set `STRIDE_TESTS_GPU=0` to force macOS onto Lavapipe instead. iOS uses MoltenVK on-device (`iOS.Vulkan/MoltenVK/`).
+macOS defaults to the **real GPU** via [MoltenVK](https://github.com/KhronosGroup/MoltenVK) (Vulkan-on-Metal), since that's the real-world Apple renderer; its gold lives under the chip of the CI runners, `macOS.Vulkan/Apple M1/`, and a Mac with another chip compares against it. Set `STRIDE_TESTS_GPU=0` to force macOS onto Lavapipe instead. iOS uses MoltenVK on-device (`iOS.Vulkan/MoltenVK/`).
 
 ### Direct3D — WARP
 
@@ -102,6 +102,7 @@ Key inputs — all four platforms default to on:
 - `graphics-api` — blank = all three Windows APIs, or pick one.
 - `update-gold` — `none` (artifact only), `auto` (commit to the branch), `amend` (fold into the last commit; force-pushes), `pr` (open a PR). The default branch always lands via PR.
 - `dedup-gold` — also drop redundant existing gold.
+- `save-all-renders` — save every render, also the ones that match their gold (`STRIDE_TESTS_FORCE_SAVE_IMAGE=1`), and land them with `regen` instead of `promote`, to regenerate all gold rather than only what fails. `regen` replaces the gold of each image that ran in each lane that ran it, so gold that drifted within thresholds is renewed and gold the fallback now covers goes; an image whose pixels did not change keeps its old file, and its variants of other CPUs too. Locally: `dotnet run --project tests/infra/Stride.CompareGold -- regen --source <owner>:<run id>`.
 
 Generating brand-new gold makes the platform jobs go **red** ("reference image missing") — that's expected. The `gather` job always runs; download its `gold-images` artifact (or point CompareGold at the run) to review. Promotion is tolerance-aware — the same per-pixel compare the tests use — so a render within tolerance of a higher-priority API's gold is covered by fallback instead of committed as near-identical gold.
 

@@ -386,9 +386,20 @@ public class SolutionProject : PackageContainer
     // project of another toolkit): its assembly is not loaded.
     public bool IsSkippedByThisHost { get; set; }
 
+    // The frameworks the project builds (TargetFrameworks, else TargetFramework); null before its evaluation.
+    public string? TargetFrameworks { get; set; }
+
+    // A companion project (StridePackageKind: Assets or Editor), which a host loads by definition.
+    public bool IsCompanionProject { get; set; }
+
+    // The default of ContainsAssetTypes, as Stride.AssetBuildManifest.targets sets it for a consumer: a companion, or a
+    // library with a plain netX.0 build. An executable or a Windows-only library opts in.
+    public bool ContainsAssetTypesDefault => IsCompanionProject
+        || (Type == ProjectType.Library && (TargetFrameworks is null || TargetFrameworks.Split(';', StringSplitOptions.TrimEntries).Any(VSProjectHelper.IsPlainTargetFramework)));
+
     // Load the built assembly for type resolution (scripts, serialization, inheritable asset types) when
-    // explicitly flagged, otherwise only for libraries.
-    public bool ShouldLoadAssemblyInEditor => !IsSkippedByThisHost && (ContainsAssetTypes ?? (Type == ProjectType.Library));
+    // explicitly flagged, otherwise by default.
+    public bool ShouldLoadAssemblyInEditor => !IsSkippedByThisHost && (ContainsAssetTypes ?? ContainsAssetTypesDefault);
 
     public bool IsImplicitProject { get; set; }
 
@@ -1914,11 +1925,12 @@ public sealed partial class PackageSession : IDisposable, IAssetFinder
                     log.Warning($"Unable to restore NuGet packages for solution [{SolutionPath}]", ex);
                 }
 
-                // A project added to the session since the solution file was saved: the solution restore doesn't cover it
+                // A project added to the session since the solution file was saved, or one the solution restore skipped (a
+                // solution without build configurations, as Game Studio 4.0 to 4.4 wrote them, restores none): restore it alone
                 if (dependenciesRestoredUpFront)
                 {
                     var listedProjects = ReadSolutionProjects(SolutionPath.ToOSPath(), log);
-                    foreach (var project in projectsToLoad.Where(x => x.FullPath is not null && !listedProjects.Contains(x.FullPath.ToOSPath())))
+                    foreach (var project in projectsToLoad.Where(x => x.FullPath is not null && (!listedProjects.Contains(x.FullPath.ToOSPath()) || IsRestoreOutputMissing(x))))
                         RestoreUpFront(project);
                 }
             }
@@ -1929,11 +1941,29 @@ public sealed partial class PackageSession : IDisposable, IAssetFinder
                     RestoreUpFront(project);
             }
 
+            // A project of the .NET SDK without its assets file; a project that can't be evaluated is left to its load to report
+            bool IsRestoreOutputMissing(SolutionProject project)
+            {
+                if (project.FullPath is null || !File.Exists(project.FullPath.ToOSPath()))
+                    return false;
+                try
+                {
+                    var assetsFile = LoadOrGetCachedProject(project.FullPath.ToOSPath(), loadParameters).GetPropertyValue("ProjectAssetsFile");
+                    return !string.IsNullOrEmpty(assetsFile) && !File.Exists(assetsFile);
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+            }
+
             // A project whose restore failed is restored again when its dependencies load, and its source code isn't migrated
             void RestoreUpFront(SolutionProject project)
             {
                 if (project.FullPath is null || !File.Exists(project.FullPath.ToOSPath()))
                     return;
+                // An evaluation before the restore lacks the files the restore writes
+                ClearCachedProject(project.FullPath.ToOSPath());
                 try
                 {
                     log.Verbose($"Restore NuGet packages for {project.Name}...");

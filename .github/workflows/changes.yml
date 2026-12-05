@@ -12,8 +12,12 @@ on:
     outputs:
       runtime:
         value: ${{ jobs.detect.outputs.runtime }}
+      simple:
+        value: ${{ jobs.detect.outputs.simple }}
       shader-corpus:
         value: ${{ jobs.detect.outputs.shader-corpus }}
+      build-tasks:
+        value: ${{ jobs.detect.outputs.build-tasks }}
       ios:
         value: ${{ jobs.detect.outputs.ios }}
       ios-tests:
@@ -34,7 +38,9 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       runtime: ${{ steps.comments.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.runtime || 'true' }}
+      simple: ${{ steps.comments.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.simple || 'true' }}
       shader-corpus: ${{ steps.comments.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.shader-corpus || 'true' }}
+      build-tasks: ${{ steps.comments.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.build-tasks || 'true' }}
       ios: ${{ steps.comments.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.ios || 'true' }}
       ios-tests: ${{ steps.comments.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.ios-tests || 'true' }}
       android: ${{ steps.comments.outputs.comment_only == 'true' && 'false' || steps.filter.outputs.android || 'true' }}
@@ -141,6 +147,9 @@ jobs:
         if: github.event_name == 'pull_request'
         id: filter
         with:
+          # A pattern that starts with '!' excludes the files it matches from its filter, whatever the other patterns
+          # say. Without it, every pattern only adds files.
+          predicate-quantifier: some-with-excludes
           filters: |
             runtime:
               - 'sources/engine/**'
@@ -151,8 +160,10 @@ jobs:
               - 'sources/sdk/**'
               - 'sources/assets/**'
               - 'sources/plugins/**'
+              - 'sources/tests/Stride.XunitRunner/**'  # the test runner of the game and core tests
               - 'deps/**'
               - 'tests/**'
+              - '!tests/**/*.md'
               - 'sources/Stride.Runtime.slnf'
               - 'sources/Stride.Tests.Simple*.slnf'
               # The build inputs of every project: package versions, MSBuild settings, the SDK and the package sources
@@ -175,12 +186,33 @@ jobs:
               - '.github/actions/stride-checkout/**'
               - '.github/actions/stride-workload/**'
               - 'build/tools/ParallelBuildAuditor/**'
+            # What only the Simple test jobs need, on top of runtime: the folders of the projects the
+            # sources/Stride.Tests.Simple*.slnf filters build that runtime doesn't cover (only Linux has the Quantum tests)
+            simple:
+              - 'sources/buildengine/**'
+              - 'sources/crashreport/**'
+              - 'sources/presentation/Stride.Core.Presentation/**'
+              - 'sources/presentation/Stride.Core.Presentation.Quantum*/**'
+              - 'sources/presentation/Stride.Core.Quantum*/**'
+              - 'sources/tools/Stride.TextureConverter/**'
+              - 'sources/tools/Stride.TextureConverter.Tests/**'
             # What only the shader corpus jobs need, on top of runtime: the corpus also compiles the shaders of the editor
             # and the samples
             shader-corpus:
               - 'sources/editor/**/*.sdsl'
               - 'samples/**/*.sdsl'
               - '.github/workflows/test-shader-corpus.yml'
+            # What can change the result of the Build-Tasks job: the inputs of the committed DLL
+            build-tasks:
+              - 'sources/sdk/Stride.Build.Tasks/**'
+              - 'deps/Stride.Build.Tasks/**'
+              - 'sources/Directory.*'
+              - 'global.json'
+              - 'nuget.config'
+              - '.github/workflows/build-build-tasks.yml'
+              - '.github/actions/runner-folders/**'
+              - '.github/actions/stride-checkout/**'
+              - '.github/actions/unpublished-packages/**'
             ios:
               - 'sources/engine/**'
               - 'sources/plugins/**'

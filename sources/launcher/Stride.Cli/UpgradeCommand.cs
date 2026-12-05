@@ -1,11 +1,14 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 using System.CommandLine;
+using System.CommandLine.Completions;
 using Stride.Core;
 using Stride.Core.Assets;
 using Stride.Cli.Core;
 
-// upgrade: migrate a project's assets to a newer installed Stride version (what Game Studio does on open).
+// upgrade: migrate a project's assets to a newer installed Stride version (what Game Studio does on open). The command
+// chooses the version, and so the Asset Compiler that runs: its own options are those that choose it. The other options
+// go to that Asset Compiler, which lists them (AssetCompilerOptions).
 internal static class UpgradeCommand
 {
     public static Command Create(StrideVersionManager manager)
@@ -16,64 +19,53 @@ internal static class UpgradeCommand
             Description = "Project or solution to upgrade. Defaults to the solution or project in the current directory.",
         };
         var versionOptions = new CliVersion.Options($"Stride version to upgrade to (4.4.0 or newer), installed first when it isn't; {CliVersion.Options.LineHelp}. Defaults to the newest installed release (nightlies: project upgrades might not be fully tested).");
-        var noBackup = new Option<bool>("--no-backup") { Description = "Skip the automatic backup of files the upgrade modifies before editing in place." };
-        var report = new Option<string?>("--report") { Description = "Write what the upgrade did to each project, in Markdown, to this file (Stride 4.5 and newer). It doesn't change the upgrade-report.md next to the solution." };
-        var verbose = new Option<bool>("--verbose", "-v") { Description = "Show the verbose log of the upgrade, with every step also when all of them are done." };
-        var keepPartial = new Option<bool>("--keep-partial") { Description = "After a failed step, keep the files as the upgrade left them, and record the steps to finish by hand. By default, every file it changed is put back as it was, in every project (Stride 4.5 and newer). Without a backup, the files are always kept." };
-        var markFinished = new Option<bool>("--mark-finished") { Description = "Mark an upgrade kept unfinished as finished once its steps are done by hand, and upgrade (Stride 4.5 and newer)." };
-        var retry = new Option<bool>("--retry") { Description = "Run again the project steps an upgrade kept unfinished left, and upgrade once none is left. Code steps don't run again: do them by hand (Stride 4.5 and newer)." };
-        var revert = new Option<bool>("--revert") { Description = "Put back every file the last upgrade changed, in every project, as it was before it, and don't upgrade: for an upgrade that left items to do by hand, whose records name its backup. The files as they are now are kept in a reverted folder of the backup (Stride 4.5 and newer)." };
+        var revert = new Option<bool>("--revert") { Description = "Put back every file the last upgrade changed, in every project, as it was before it, and don't upgrade: for an upgrade that left items to do by hand, whose records name its backup. The files as they are now are kept in a reverted folder of the backup. It runs the Asset Compiler of the project's version, the one that made the upgrade (Stride 4.5 and newer)." };
 
-        var command = new Command("upgrade", "Upgrade a project to a newer installed Stride version.");
+        // The path argument is asked for the completions of the word being typed, also of an option: those of the Asset
+        // Compiler it would run.
+        path.CompletionSources.Add(context =>
+        {
+            if (!context.WordToComplete.StartsWith('-') || InstalledCompiler(manager, versionOptions, context.ParseResult) is not { Compiler: { } compiler })
+                return [];
+            return AssetCompilerOptions.Read(compiler)?.SelectMany(option => option.Names).Select(name => new CompletionItem(name)) ?? [];
+        });
+
+        var command = new CommandWithMoreHelp("upgrade", "Upgrade a project to a newer installed Stride version. The other options go to the Asset Compiler of that version: they are listed below.")
+        {
+            MoreHelp = parseResult => WriteCompilerOptions(manager, versionOptions, parseResult),
+        };
         command.Arguments.Add(path);
         versionOptions.AddTo(command);
-        command.Options.Add(noBackup);
-        command.Options.Add(report);
-        command.Options.Add(verbose);
-        command.Options.Add(keepPartial);
-        command.Options.Add(markFinished);
-        command.Options.Add(retry);
         command.Options.Add(revert);
+        command.TreatUnmatchedTokensAsErrors = false;
         command.SetAction(async (parseResult, cancellationToken) =>
         {
-            var cwd = Environment.CurrentDirectory;
-            if (parseResult.GetValue(retry) && parseResult.GetValue(markFinished))
-            {
-                Console.Error.WriteLine("--retry and --mark-finished are alternatives: run the steps left again, or mark the upgrade as finished once they are done by hand.");
-                return 1;
-            }
+            // The path argument takes the first token no option of this command takes, which may be an option passed on,
+            // or its value. With the tokens left over, the path and what is passed on are told apart once the options of
+            // the Asset Compiler are known (SplitPath).
+            List<string> tokens = parseResult.GetValue(path) is { } first ? [first, .. parseResult.UnmatchedTokens] : [.. parseResult.UnmatchedTokens];
             var revertUpgrade = parseResult.GetValue(revert);
-            if (revertUpgrade && (parseResult.GetValue(retry) || parseResult.GetValue(markFinished) || parseResult.GetValue(keepPartial) || parseResult.GetValue(noBackup)
-                || parseResult.GetValue(report) is not null || !string.IsNullOrEmpty(parseResult.GetValue(versionOptions.Version)) || versionOptions.Filter(parseResult) != default))
+            if (revertUpgrade && versionOptions.IsGiven(parseResult))
             {
-                Console.Error.WriteLine("--revert puts back the files of the last upgrade and doesn't upgrade: it takes no version, and none of the other upgrade options but --verbose.");
+                Console.Error.WriteLine("--revert puts back the files of the last upgrade with the Asset Compiler that made it: it takes no version.");
                 return 1;
             }
-
-            var explicitInput = parseResult.GetValue(path);
-            if (explicitInput is not null && !File.Exists(explicitInput))
-            {
-                Console.Error.WriteLine($"'{explicitInput}' does not exist.");
-                return 1;
-            }
-
-            // Use an explicit path, else the solution or project in the current directory (like `dotnet build` —
-            // current directory only, no walking up). The asset compiler resolves a bare .csproj to its solution.
-            var input = explicitInput ?? manager.FindSolution(cwd) ?? manager.FindProject(cwd);
-            if (string.IsNullOrEmpty(input))
-            {
-                Console.Error.WriteLine("No solution or project found in the current directory. Run it from the project folder, or pass a path.");
-                return 1;
-            }
-
-            var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(input))!;
 
             PackageVersion target;
+            string compiler;
+            string input;
+            List<string> passedOn;
             var filter = versionOptions.Filter(parseResult);
-            var unfinishedOnly = false;
+            var onTarget = false;
             if (revertUpgrade)
             {
-                // The asset compiler of the version the last upgrade went to reads its records
+                // The Asset Compiler of the version the last upgrade went to reads its records: the path first. It refuses
+                // the other upgrade options, values or not.
+                (var explicitInput, passedOn) = SplitPath(tokens, options: null);
+                if (FindInput(manager, explicitInput, OptionBefore(tokens, explicitInput)) is not { } found)
+                    return 1;
+                input = found;
+                var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(input))!;
                 if (manager.FindProjectVersion(projectDirectory) is not { } upgraded)
                 {
                     Console.Error.WriteLine($"Could not determine the Stride version of the project in '{projectDirectory}'. Run 'dotnet restore' there to see if it restores.");
@@ -86,6 +78,9 @@ internal static class UpgradeCommand
                     Console.Error.WriteLine(RevertUnsupported(target));
                     return 1;
                 }
+                if (await LocateOrInstallCompiler(manager, target, filter, cancellationToken) is not { } located)
+                    return 1;
+                compiler = located;
             }
             else
             {
@@ -116,100 +111,178 @@ internal static class UpgradeCommand
                     return 1;
                 }
 
-                // Skip when the project already targets the same-or-newer version (no re-reconcile, no downgrade).
-                // Best-effort since the current version can't always be determined; applies to explicit and implicit.
+                // The options of the Asset Compiler tell its values from the path
+                if (await LocateOrInstallCompiler(manager, target, filter, cancellationToken) is not { } located)
+                    return 1;
+                compiler = located;
+                var compilerOptions = AssetCompilerOptions.Read(compiler);
+                (var explicitInput, passedOn) = SplitPath(tokens, compilerOptions);
+                if (FindInput(manager, explicitInput, compilerOptions is null ? OptionBefore(tokens, explicitInput) : null) is not { } found)
+                    return 1;
+                input = found;
+
+                // A project on a newer version is never downgraded. One on the target version is upgraded no further, but
+                // the options passed on may end an upgrade kept unfinished, which its Asset Compiler tells. Best-effort since
+                // the current version can't always be determined.
                 PackageVersion? current = null;
-                try { current = manager.ResolveVersion(null, projectDirectory); } catch { /* current unknown; proceed */ }
-                // --mark-finished or --retry on the current version end the upgrade kept unfinished, with nothing to upgrade
-                unfinishedOnly = (parseResult.GetValue(markFinished) || parseResult.GetValue(retry)) && current is not null && target.CompareTo(current) == 0;
-                if (current is not null && target.CompareTo(current) <= 0 && !unfinishedOnly)
+                try { current = manager.ResolveVersion(null, Path.GetDirectoryName(Path.GetFullPath(input))!); } catch { /* current unknown; proceed */ }
+                onTarget = current is not null && target.CompareTo(current) == 0;
+                if (current is not null && (target.CompareTo(current) < 0 || onTarget && passedOn.Count == 0))
                 {
-                    Console.WriteLine($"Project is already on Stride {current}; nothing to upgrade (requested {target}).");
+                    Console.WriteLine(AlreadyOn(current, target));
                     return 0;
                 }
             }
 
-            var compiler = manager.LocateAssetCompiler(target);
-            if (compiler is null)
-            {
-                // Auto-install the target version's tooling, then locate its Asset Compiler again.
-                Console.WriteLine($"Stride {target} isn't installed; installing it first...");
-                if (target.IsNightly && !SdkCommand.AddNightlyFeed(manager))
-                    return 1;
-                var progress = new InstallProgressConsole();
-                try
-                {
-                    await manager.Install(target.ToString(), filter.Prerelease, filter.Nightly, filter.Tag, progress, cancellationToken);
-                }
-                catch (Exception exception)
-                {
-                    progress.Dispose();
-                    Console.Error.WriteLine(exception.Message);
-                    return 1;
-                }
-
-                progress.Dispose();
-                compiler = manager.LocateAssetCompiler(target);
-                if (compiler is null)
-                {
-                    Console.Error.WriteLine($"Installed Stride {target} but couldn't locate its Asset Compiler.");
-                    return 1;
-                }
-            }
-
-            // The asset compiler backs up the files it modifies before editing in place (default on); forward the opt-out.
             var args = new List<string> { "upgrade", input };
-            if (parseResult.GetValue(noBackup))
-                args.Add("--no-backup");
-            if (parseResult.GetValue(verbose))
-                args.Add("--verbose");
-            if (parseResult.GetValue(report) is { Length: > 0 } reportPath)
+            if (AssetCompilerOptions.TakesAny(compiler))
             {
-                // An older asset compiler ignores options it doesn't know: one that writes the report uses UpgradeReportWriter
-                if (!DotNetHostSelector.ReferencesType(compiler, "UpgradeReportWriter"))
-                {
-                    Console.Error.WriteLine($"The Asset Compiler of Stride {target} can't write an upgrade report: --report needs a newer version.");
-                    return 1;
-                }
-                args.Add($"--report={Path.GetFullPath(reportPath)}");
-            }
-            if (parseResult.GetValue(keepPartial) || parseResult.GetValue(markFinished) || parseResult.GetValue(retry))
-            {
-                // An older asset compiler always leaves the files of a failed upgrade, and has no unfinished upgrade: one that has
-                // answers the failure question with PackageUpgradeFailedAnswer
-                if (!DotNetHostSelector.ReferencesType(compiler, "PackageUpgradeFailedAnswer"))
-                {
-                    Console.Error.WriteLine($"The Asset Compiler of Stride {target} can't keep, retry or finish an upgrade: --keep-partial, --retry and --mark-finished need a newer version.");
-                    return 1;
-                }
-                if (parseResult.GetValue(keepPartial))
-                    args.Add("--keep-partial");
-                if (parseResult.GetValue(markFinished))
-                    args.Add("--mark-finished");
-                if (parseResult.GetValue(retry))
-                    args.Add("--retry");
-                if (unfinishedOnly)
+                if (revertUpgrade)
+                    args.Add("--revert");
+                if (onTarget)
                     args.Add("--unfinished-only");
+                args.AddRange(passedOn);
             }
-            if (revertUpgrade)
+            else
             {
-                // An older asset compiler ignores options it doesn't know, and would upgrade again
-                if (!DotNetHostSelector.ReferencesType(compiler, "UpgradeRevert"))
+                if (revertUpgrade)
                 {
                     Console.Error.WriteLine(RevertUnsupported(target));
                     return 1;
                 }
-                args.Add("--revert");
+                if (onTarget)
+                {
+                    Console.WriteLine(AlreadyOn(target, target));
+                    return 0;
+                }
+                if (passedOn.FirstOrDefault(token => !AssetCompilerOptions.Of44.Any(option => option.Names.Contains(token))) is { } unknown)
+                {
+                    Console.Error.WriteLine($"The Asset Compiler of Stride {target} doesn't take '{unknown}': it takes {string.Join(", ", AssetCompilerOptions.Of44.Select(option => option.Names[^1]))}. The other options need a newer version.");
+                    return 1;
+                }
+                args.AddRange(passedOn);
             }
 
-            Console.WriteLine(revertUpgrade ? $"Reverting the last upgrade of {Path.GetFileName(input)}, the upgrade to Stride {target}..."
-                : unfinishedOnly ? $"Ending the unfinished upgrade of {Path.GetFileName(input)} to Stride {target}..."
-                : $"Upgrading {Path.GetFileName(input)} to Stride {target}...");
+            if (revertUpgrade)
+                Console.WriteLine($"Reverting the last upgrade of {Path.GetFileName(input)}, the upgrade to Stride {target}...");
+            else if (!onTarget)
+                Console.WriteLine($"Upgrading {Path.GetFileName(input)} to Stride {target}...");
             return Tools.Run(compiler, $"the Asset Compiler for Stride {target}", args, wait: true, sessionPath: input, toolReadsHostArgs: false);
         });
 
         return command;
     }
+
+    // The path among the tokens left over: the first that is neither an option nor the value of one (--report out.md). The
+    // others are passed on in their order. Without the options of the compiler, a value is after = only.
+    internal static (string? Path, List<string> PassedOn) SplitPath(IReadOnlyList<string> tokens, IReadOnlyList<UpgradeOption>? options)
+    {
+        string? path = null;
+        var passedOn = new List<string>();
+        for (var i = 0; i < tokens.Count; i++)
+        {
+            var token = tokens[i];
+            if (!token.StartsWith('-') && path is null)
+            {
+                path = token;
+                continue;
+            }
+            passedOn.Add(token);
+            if (i + 1 < tokens.Count && options?.FirstOrDefault(option => option.Names.Contains(token)) is { TakesValue: true })
+                passedOn.Add(tokens[++i]);
+        }
+        return (path, passedOn);
+    }
+
+    // The option just before the path among the tokens, whose value the path may be when the options of the compiler are
+    // unknown.
+    private static string? OptionBefore(List<string> tokens, string? path)
+        => path is not null && tokens.IndexOf(path) is > 0 and var index && tokens[index - 1].StartsWith('-') ? tokens[index - 1] : null;
+
+    // The given path, else the solution or project in the current directory (like `dotnet build` — current directory only,
+    // no walking up). The asset compiler resolves a bare .csproj to its solution. Null, with the error printed, when none.
+    private static string? FindInput(StrideVersionManager manager, string? explicitInput, string? optionBefore)
+    {
+        if (explicitInput is not null)
+        {
+            if (File.Exists(explicitInput))
+                return explicitInput;
+            Console.Error.WriteLine(optionBefore is null
+                ? $"'{explicitInput}' does not exist."
+                : $"'{explicitInput}' does not exist. If it is the value of {optionBefore}, write {optionBefore}={explicitInput}: the options of this Asset Compiler are unknown, so a value after a space is taken for the path.");
+            return null;
+        }
+
+        var cwd = Environment.CurrentDirectory;
+        var input = manager.FindSolution(cwd) ?? manager.FindProject(cwd);
+        if (string.IsNullOrEmpty(input))
+            Console.Error.WriteLine("No solution or project found in the current directory. Run it from the project folder, or pass a path.");
+        return input;
+    }
+
+    // The Asset Compiler of the version, installing the version first when it isn't. Null, with the error printed, on failure.
+    private static async Task<string?> LocateOrInstallCompiler(StrideVersionManager manager, PackageVersion target, VersionFilter filter, CancellationToken cancellationToken)
+    {
+        if (manager.LocateAssetCompiler(target) is { } compiler)
+            return compiler;
+
+        Console.WriteLine($"Stride {target} isn't installed; installing it first...");
+        if (target.IsNightly && !SdkCommand.AddNightlyFeed(manager))
+            return null;
+        var progress = new InstallProgressConsole();
+        try
+        {
+            await manager.Install(target.ToString(), filter.Prerelease, filter.Nightly, filter.Tag, progress, cancellationToken);
+        }
+        catch (Exception exception)
+        {
+            progress.Dispose();
+            Console.Error.WriteLine(exception.Message);
+            return null;
+        }
+
+        progress.Dispose();
+        compiler = manager.LocateAssetCompiler(target);
+        if (compiler is null)
+            Console.Error.WriteLine($"Installed Stride {target} but couldn't locate its Asset Compiler.");
+        return compiler;
+    }
+
+    // The version the command would upgrade to among the installed ones, and its Asset Compiler: for help and completion,
+    // which install nothing. The compiler is null when that version isn't installed.
+    private static (PackageVersion? Target, string? Compiler) InstalledCompiler(StrideVersionManager manager, CliVersion.Options versionOptions, ParseResult parseResult)
+    {
+        var versionSpec = parseResult.GetValue(versionOptions.Version);
+        var target = !string.IsNullOrEmpty(versionSpec) && !VersionRules.TryParseLine(versionSpec, out _)
+            ? new PackageVersion(versionSpec)
+            : manager.FindUpgradeTarget(versionSpec, versionOptions.Filter(parseResult));
+        return (target, target is not null && StrideVersionManager.SupportsUpgrade(target) ? manager.LocateAssetCompiler(target) : null);
+    }
+
+    // After the help of the command: the options of the Asset Compiler it would run.
+    private static void WriteCompilerOptions(StrideVersionManager manager, CliVersion.Options versionOptions, ParseResult parseResult)
+    {
+        var (target, compiler) = InstalledCompiler(manager, versionOptions, parseResult);
+        if (target is null || compiler is null)
+        {
+            Console.WriteLine(target is null
+                ? "Install Stride 4.4 or newer to list the options of its Asset Compiler."
+                : $"Install Stride {target} to list the options of its Asset Compiler.");
+            return;
+        }
+
+        Console.WriteLine($"Options of the Asset Compiler of Stride {target} (another version may have others: pass --version for its own):");
+        if (AssetCompilerOptions.TakesAny(compiler))
+        {
+            Tools.Run(compiler, $"the Asset Compiler for Stride {target}", ["upgrade", "--help"], wait: true, toolReadsHostArgs: false);
+            return;
+        }
+        foreach (var option in AssetCompilerOptions.Of44)
+            Console.WriteLine($"  {string.Join(", ", option.Names),-16}{option.Description}");
+    }
+
+    private static string AlreadyOn(PackageVersion current, PackageVersion target)
+        => $"Project is already on Stride {current}; nothing to upgrade (requested {target}).";
 
     private static string RevertUnsupported(PackageVersion version)
         => $"The project is on Stride {version}, whose Asset Compiler can't revert an upgrade: --revert reverts an upgrade to a newer version, made with a backup. When the upgrade has a backup folder, copy its files back by hand.";

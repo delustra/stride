@@ -9,6 +9,7 @@ using Stride.Core.Presentation.Commands;
 using Stride.Core.Presentation.Services;
 using Stride.Core.Presentation.ViewModels;
 using Stride.Launcher.Assets.Localization;
+using Stride.Launcher.Services;
 
 namespace Stride.Launcher.ViewModels;
 
@@ -205,7 +206,7 @@ public abstract class PackageVersionViewModel : DispatcherViewModel
                     using var progressReport = new ProgressReport(Store, ServerPackage);
                     progressReport.ProgressChanged += (action, progress) => { Dispatcher.InvokeAsync(() => { UpdateProgress(action, progress); }).Forget(); };
                     progressReport.UpdateProgress(ProgressAction.Delete, -1);
-                    await Store.UninstallPackage(LocalPackage, progressReport);
+                    await UninstallLocalPackage(progressReport);
                     CurrentProcessStatus = null;
                 }
                 catch (OperationCanceledException)
@@ -305,7 +306,7 @@ public abstract class PackageVersionViewModel : DispatcherViewModel
     }
 
     /// <summary>
-    /// Uninstalls the package of this version, for <see cref="DeleteCommand"/>.
+    /// Uninstalls the packages of this version, for <see cref="DeleteCommand"/> and before an update installs another build.
     /// </summary>
     /// <param name="progressReport">The progress of the uninstallation.</param>
     protected virtual Task UninstallLocalPackage(ProgressReport progressReport) => Store.UninstallPackage(LocalPackage!, progressReport);
@@ -337,6 +338,7 @@ public abstract class PackageVersionViewModel : DispatcherViewModel
             CurrentProcessStatus = string.Format(Strings.ReportDeletingVersion, FullName);
             await UninstallLocalPackage(progressReport);
             AfterUninstall();
+            GameStudioEditors.RemoveMacBundleWhenNoneInstalled(Store, ToolUpdater.Log.Write);
         }
         catch (OperationCanceledException)
         {

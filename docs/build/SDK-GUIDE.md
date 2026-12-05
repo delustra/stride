@@ -155,8 +155,6 @@ sources/sdk/
 |       +-- Stride.WorktreeVersion.targets     # Per-checkout dev version suffix
 |       +-- Stride.RedirectPackages.targets    # Dev-redirect package stubs (StrideRedirectPackages=true)
 |       +-- Stride.AutoPackDeploy.targets      # Auto-pack into bin/packages
-|       +-- StrideVersionTasks.cs              # Inline tasks of the version targets
-|       +-- StrideRedirectPackagesTasks.cs     # Inline tasks of Stride.RedirectPackages.targets
 |       +-- Stride.NativeBuildMode.props       # Clang/MSVC selection
 |       +-- Stride.DisableBuild.targets        # Empty targets for build skip
 |       +-- Stride.ruleset                     # Code analysis ruleset
@@ -170,11 +168,12 @@ sources/sdk/
 |       +-- Sdk.props                          # Sets StrideMultiPlatformTest, imports Stride.Build.Sdk.Tests
 |       +-- Sdk.targets                        # Passthrough to Stride.Build.Sdk.Tests
 +-- Stride.Build.Sdk.Tests/
-    +-- Sdk/
-        +-- Sdk.props                          # Test defaults, output paths
-        +-- Sdk.targets                        # xunit packages, shader support, launchers
-        +-- LauncherGame.Desktop.cs            # Test launcher for graphics tests
-        +-- LauncherSimple.Desktop.cs          # Test launcher for simple tests
+|   +-- Sdk/
+|       +-- Sdk.props                          # Test defaults, output paths
+|       +-- Sdk.targets                        # xunit packages, shader support, launchers
+|       +-- LauncherGame.Desktop.cs            # Test launcher for graphics tests
+|       +-- LauncherSimple.Desktop.cs          # Test launcher for simple tests
++-- Stride.Build.Tasks/                        # The MSBuild tasks of the targets (see "Build Tasks")
 ```
 
 ---
@@ -367,6 +366,12 @@ This is implemented via a custom inner build system (`Stride.GraphicsApi.InnerBu
 3. Propagates `StrideGraphicsApiDependent` through ProjectReference chains
 4. Creates the correct NuGet package layout with API-specific subdirectories
 
+One task, `StrideSelectGraphicsApiFiles` (called from `Stride.GraphicsApiSpecificPackages.targets`, shipped in the `Stride.Graphics` package), chooses the files of the APIs an output holds, from packages and from project references alike:
+
+- An output for one API (a game, a per-API test) gets them flat. A multi-API host (Game Studio, the asset compiler, the Windows game tests, `StrideMultiGraphicsApiHost`) gets each API's files in its `<Api>/` subfolder.
+- A package assembly built per API comes from the `lib/<tfm>/<Api>/` folder of the package.
+- An API-specific interop package (`StrideGraphicsApiSpecificPackage`, such as `Silk.NET.Direct3D12` or `Vortice.Vulkan`) is dropped when the output holds none of its APIs, unless the project asks for it with its own `PackageReference`.
+
 **Note:** This is non-standard MSBuild. IDEs may default IntelliSense to the first API.
 
 ---
@@ -387,6 +392,25 @@ Common option combinations:
 |-------------|---------|
 | Engine library | `--parameter-key --auto-module-initializer --serialization` |
 | Core library | `--auto-module-initializer --serialization` |
+
+---
+
+## Build Tasks
+
+The MSBuild tasks of Stride's targets (the SDK, and the `build/` files of the packages) are classes of one assembly, [Stride.Build.Tasks](../../sources/sdk/Stride.Build.Tasks). Every `UsingTask` loads it from `$(StrideBuildTasksAssembly)`, which [Stride.BuildTasks.targets](../../sources/core/Stride.Core/build/Stride.BuildTasks.targets) sets:
+
+- **In a checkout** (the engine build, and a game on the dev packages), from the DLL committed in `deps/Stride.Build.Tasks`, through a copy in `%TEMP%\stride\BuildTasks\<hash>\`. The copy runs once per change of the DLL, in a task host that exits afterwards, so no MSBuild node or Visual Studio keeps the committed file locked.
+- **In a game that uses the packages**, from `tools/BuildTasks/` of the `Stride.Core` package.
+
+Don't write inline tasks (`RoslynCodeTaskFactory`): MSBuild compiles one again in each node that uses it, 0.5 to 1.4 s each time. CI fails on one.
+
+To add or change a task:
+
+1. Add or change its class in `sources/sdk/Stride.Build.Tasks`, and declare it with `<UsingTask TaskName="..." AssemblyFile="$(StrideBuildTasksAssembly)" />`.
+2. Raise the `Version` of `Stride.Build.Tasks.csproj`. Visual Studio's MSBuild loads an assembly once per name and version, so with the same version it would keep running the old tasks after a checkout.
+3. Build it in Release: `dotnet build sources/sdk/Stride.Build.Tasks -c Release`. This writes `deps/Stride.Build.Tasks/Stride.Build.Tasks.dll` and its `.hash`. Commit both with the source.
+
+CI builds the DLL again and fails when its bytes differ from the committed ones, or when the DLL changed and the version didn't. The build is reproducible (pinned compiler, path map, no PDB), but with another .NET SDK you may get other bytes: then take the DLL that the failed CI job uploads.
 
 ---
 
@@ -422,14 +446,14 @@ Practical effect:
 
 ## Native Libraries
 
-A project lists the native libraries it ships as `StrideNativeLib` items, with `Link` set to their path in the output: `runtimes/<rid>/native/<file>`, or another path for a file loaded next to the assembly (`D3D12/D3D12Core.dll`). `Stride.Dependencies.targets` gives them to the builds that need them, pointing at the declared file (in `deps/`, a package, or the output of `Stride.Native.targets`):
+A project lists the native libraries it ships as `StrideNativeLib` items, with `Link` set to their path in the output: `runtimes/<rid>/native/<file>`, or another path for a file loaded next to the assembly. A library built per graphics API declares the natives of every API in each variant, as its package has one `runtimes/` folder for all of them: a game gets the same natives from project references and from packages. `Stride.Dependencies.targets` gives them to the builds that need them, pointing at the declared file (in `deps/`, a package, or the output of `Stride.Native.targets`):
 
 - The project copies them to its own output, for the OSes of its target framework (a `net11.0` library: the desktop OSes in `StridePlatforms`). A dev-redirect package serves them from there.
-- Nothing reaches the referencing projects through the build. The public target `StrideGetNativeLibraries` returns the natives of a project and of its references, with their runtime identifier (`StrideNativeRuntime`) and, for a library built per graphics API, the API (`StrideGraphicsApi`).
-- An executable calls it and copies the natives to its output with a target. They are not `None` items, which would also reach every project that references the executable. The up-to-date check of Visual Studio compares each copy with its source (`UpToDateCheckBuilt` with `Original`), as for the natives a library copies to its own output. The layout is that of the .NET SDK for NuGet natives: with a `RuntimeIdentifier`, the natives of that RID (else of the RID it falls back to) flat in the output; without one, those of the OSes it runs on under `runtimes/<rid>/native/`. Of a library built per graphics API, it takes the variant of its own API. An iOS app links the `.a` files as `NativeReference` items instead.
+- Nothing reaches the referencing projects through the build. The public target `StrideGetNativeLibraries` returns the natives of a project and of its references, with their runtime identifier (`StrideNativeRuntime`).
+- An executable calls it and copies the natives to its output with a target. They are not `None` items, which would also reach every project that references the executable. The up-to-date check of Visual Studio compares each copy with its source (`UpToDateCheckBuilt` with `Original`), as for the natives a library copies to its own output. The layout is that of the .NET SDK for NuGet natives: with a `RuntimeIdentifier`, the natives of that RID (else of the RID it falls back to) flat in the output; without one, those of the OSes it runs on under `runtimes/<rid>/native/`. An iOS app links the `.a` files as `NativeReference` items instead.
 - Android: `AndroidNativeLibrary` items with their `Abi`. The Android SDK packs them in the library's `.aar`, and the app puts them in its APK.
-- The package gets every native under `runtimes/<rid>/native/`. Natives with `Pack="false"` stay out.
-- The multi-API host (`Stride.MultiGraphicsApiHost.targets`) asks each API variant for its natives outside `runtimes/` with `StrideGetNativeLibraries`, and puts them next to that variant's assembly.
+- The package gets every native under `runtimes/<rid>/native/`. A library built per graphics API packs those of its default API's variant only.
+- The D3D12 Agility SDK is not a `StrideNativeLib`: `_StrideAddD3D12AgilitySDK` (`Stride.GraphicsApiSpecificPackages.targets`, for packages and project references alike) copies the files of the `Microsoft.Direct3D.D3D12` version restore resolved for the build's framework and runtime identifier (read from the restore graph of `project.assets.json` by `StrideGetResolvedPackageVersion`) into `D3D12/` of a build for Direct3D12, or `Direct3D12/D3D12/` of a multi-API host.
 
 ---
 

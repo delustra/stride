@@ -194,7 +194,7 @@ namespace Stride.TextureConverter.Tests
                 using var image = tool.Load(path, false);
                 Assert.Equal(2, image.Width);
                 Assert.Equal(1, image.Height);
-                Assert.Contains(image.LibraryData.Keys, library => OperatingSystem.IsWindows() ? library is DxtTexLib : library is StbImageNextLib);
+                Assert.Contains(image.LibraryData.Keys, library => library is StbImageNextLib);
                 Assert.True(image.OriginalAlphaDepth > 0);
                 var pixels = new byte[8];
                 Marshal.Copy(image.Data, pixels, 0, pixels.Length);
@@ -207,32 +207,6 @@ namespace Stride.TextureConverter.Tests
                     _ => throw new InvalidOperationException($"Unexpected GIF pixel format: {image.Format}"),
                 };
                 Assert.Equal(red, pixels[4..7]);
-            }
-            finally
-            {
-                File.Delete(path);
-            }
-        }
-
-        [Theory]
-        [InlineData(".tif")]
-        [InlineData(".tiff")]
-        public void TextureToolLoadsTiffOnWindows(string extension)
-        {
-            using var library = new DxtTexLib();
-            Assert.Equal(OperatingSystem.IsWindows(), library.CanHandleRequest(PixelFormat.None, new FileLoadingRequest("texture" + extension, false)));
-            if (!OperatingSystem.IsWindows())
-                return;
-
-            var path = Path.Combine(Path.GetTempPath(), $"stride-{Guid.NewGuid():N}{extension}");
-            try
-            {
-                File.Copy(Path.Combine(AppContext.BaseDirectory, "InputImages", "TiffImage.tif"), path);
-                using var tool = new TextureTool();
-                using var image = tool.Load(path, false);
-                Assert.True(image.Width > 0);
-                Assert.True(image.Height > 0);
-                Assert.Contains(image.LibraryData.Keys, entry => entry is DxtTexLib);
             }
             finally
             {

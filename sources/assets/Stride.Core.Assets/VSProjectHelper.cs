@@ -77,7 +77,11 @@ public static class VSProjectHelper
         ArgumentNullException.ThrowIfNull(project);
         if (project.GetPropertyValue(StridePlatformPortable).Equals("true", StringComparison.OrdinalIgnoreCase) && GetProjectTypeFromProject(project) == ProjectType.Executable)
             return Platform.Type;
-        return GetEnumFromProperty<PlatformType>(project, StridePlatform);
+        var platform = GetEnumFromProperty<PlatformType>(project, StridePlatform);
+        // The Stride.Core.targets of 4.1 to 4.3, which a project not upgraded yet still imports, give Windows for an osx runtime
+        if (platform == PlatformType.Windows && project.GetPropertyValue("RuntimeIdentifier").StartsWith("osx", StringComparison.Ordinal))
+            return PlatformType.macOS;
+        return platform;
     }
 
     public static ProjectType GetProjectTypeFromProject(MicrosoftProject project)
@@ -91,6 +95,19 @@ public static class VSProjectHelper
             ? ProjectType.Executable
             : ProjectType.Library;
     }
+
+    /// <summary>The target framework, of a ';'-separated list, whose build a host (the asset compiler, Game Studio) loads: the plain netX.0 one wherever it is, else the first net*-windows* one, else <c>null</c>.</summary>
+    /// <remarks>Stride.AssetBuildManifest.targets picks the same one.</remarks>
+    public static string? GetHostTargetFramework(string targetFrameworks)
+    {
+        ArgumentNullException.ThrowIfNull(targetFrameworks);
+        var entries = targetFrameworks.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        return entries.FirstOrDefault(IsPlainTargetFramework)
+            ?? entries.FirstOrDefault(x => Regex.IsMatch(x, @"^net\d+\.\d+-windows", RegexOptions.IgnoreCase));
+    }
+
+    /// <summary>Whether a target framework is a plain netX.0 one, which names no platform.</summary>
+    public static bool IsPlainTargetFramework(string targetFramework) => Regex.IsMatch(targetFramework, @"^net\d+\.\d+$", RegexOptions.IgnoreCase);
 
     private static T? GetEnumFromProperty<T>(MicrosoftProject project, string propertyName) where T : struct
     {
@@ -203,6 +220,16 @@ public static class VSProjectHelper
     }
 
     /// <summary>
+    /// The global properties that let a project on a .NET or a workload out of support, as an upgrade finds them, restore and
+    /// load under the current .NET SDK: the mobile workloads make their out-of-support warning an error.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string> OutOfSupportFrameworkProperties { get; } = new Dictionary<string, string>
+    {
+        ["CheckEolTargetFramework"] = "false",
+        ["CheckEolWorkloads"] = "false",
+    };
+
+    /// <summary>
     /// Restore NuGet packages for a project
     /// </summary>
     /// <param name="logger">The logger for restore output.</param>
@@ -230,7 +257,7 @@ public static class VSProjectHelper
                 // 0.45 s to start, then little per project, against about 20-40 ms per project without it. It only
                 // pays off for large solutions (51 projects: 1.3 s against 2.35 s without obj; 2 projects: 0.9 s
                 // against 0.37 s), so a game with a few projects restores without it.
-                var globalProperties = new Dictionary<string, string>();
+                var globalProperties = new Dictionary<string, string>(OutOfSupportFrameworkProperties);
                 if (UseStaticGraphRestore(projectPath))
                     globalProperties["RestoreUseStaticGraphEvaluation"] = "true";
                 // NoWarn=NU1605 lets a transient upgrade-time downgrade resolve to the higher version instead of
@@ -573,8 +600,8 @@ public static class VSProjectHelper
         var project = Open(new Microsoft.Build.Evaluation.ProjectCollection(globalProperties));
 
         // Support for cross-targeting (TargetFrameworks and RuntimeIdentifiers)
-        // Reload project with first TargetFramework and/or RuntimeIdentifier
-        void TryReloadWithFirstValue(string valuePropertyName, string valuesPropertyName)
+        // Reload project with one TargetFramework and/or RuntimeIdentifier, the first unless pick chooses another
+        void TryReloadWithFirstValue(string valuePropertyName, string valuesPropertyName, Func<string, string?>? pick = null)
         {
             if (globalProperties.ContainsKey(valuePropertyName))
                 return;
@@ -586,7 +613,7 @@ public static class VSProjectHelper
                 project.ProjectCollection.UnloadAllProjects();
                 project.ProjectCollection.Dispose();
 
-                globalProperties.Add(valuePropertyName, propertyValues.Split(';').First());
+                globalProperties.Add(valuePropertyName, pick?.Invoke(propertyValues) ?? propertyValues.Split(';').First().Trim());
                 project = Open(new Microsoft.Build.Evaluation.ProjectCollection(globalProperties));
             }
         }
@@ -596,8 +623,8 @@ public static class VSProjectHelper
             => new(ProjectRootElement.Open(fullProjectLocation, collection, preserveFormatting: true), null, null, collection);
 
         // We need to go through them one by one (because a MSBuild Condition might depend on previous step)
-        // TODO: We should deduct TFM from referencing project(s) (if any) rather than default one.
-        TryReloadWithFirstValue("TargetFramework", "TargetFrameworks");
+        // A library: the build the editor and the asset compiler load. An executable: the first, whose platform the editor shows.
+        TryReloadWithFirstValue("TargetFramework", "TargetFrameworks", GetProjectTypeFromProject(project) == ProjectType.Library ? GetHostTargetFramework : null);
         TryReloadWithFirstValue("RuntimeIdentifier", "RuntimeIdentifiers");
         TryReloadWithFirstValue("StrideGraphicsApi", "StrideGraphicsApis");
 

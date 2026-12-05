@@ -26,3 +26,5 @@ Written by `TestUpgradeSteps.StrideStepsMatchTheirList`: run it with `STRIDE_UPD
 | `Stride-4.5.4-C1` | Move the overrides of the `TouchController` queries to their `protected` raw members, such as `Trigger` to `RawTrigger` |
 | `Stride-4.5.5-P1` | Change the `osx-x64` runtime of macOS projects to `osx-arm64` |
 | `Stride-4.5.7-P1` | Raise the minimum Android version (`SupportedOSPlatformVersion`) of Android projects to Android 13 (API 33) |
+| `Stride-4.5.8-P1` | Give an executable that names no platform the platform of the machine that upgrades it (`net11.0-windows` on Windows), since such an executable now runs on every desktop OS, with Vulkan only |
+| `Stride-4.5.9-P1` | Set `StrideContainsAssetTypes` on a library that targets Windows only, since the asset compiler and Game Studio now load such a library only when it asks for it |

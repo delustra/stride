@@ -70,9 +70,10 @@ Command groups:
 
 - `stride sdk <list|install|uninstall|update>` — manage installed Stride engine versions.
 - `stride new` — create a project from a template, or add an asset pack (`stride-pack-*`) to the package around the current folder, in the folders it lists, from that project's version and without upgrading it.
-- `stride upgrade` — move a project to a newer installed engine (4.4.0+).
-- `stride studio` — open Game Studio for the project's version, else the newest installed release. `--editor wpf|avalonia` picks the Game Studio when the version has both; the default is WPF on Windows, Avalonia elsewhere. Off Windows, WPF runs under Wine when `wine` is on the PATH (setting up its prefix for Stride is up to you).
+- `stride upgrade` — move a project to a newer installed engine (4.4.0+). It chooses the version, and so the Asset Compiler that upgrades: its other options go to that Asset Compiler, which lists them (`upgrade --list-options`, kept per compiler under `stride/cli/asset-compiler-options` in the local application data). `stride upgrade --help` shows them, and they complete on Tab. `--revert` runs the Asset Compiler of the project's version, the one that made the upgrade.
+- `stride studio [<solution>]` — open the solution, by default the one in the current folder, in Game Studio for its projects' version, else the newest installed release. `--editor wpf|avalonia` picks the Game Studio when the version has both; the default is WPF on Windows, Avalonia elsewhere. Off Windows, WPF runs under Wine when `wine` is on the PATH (setting up its prefix for Stride is up to you).
 - `stride launcher` — start Stride Launcher, and install it first when it is missing: `dotnet tool update -g Stride.Launcher` with the version the bootstrapper takes (`ToolRelease`).
+- `stride completion <bash|pwsh|powershell>` — print the script that completes stride's commands, options and values on Tab; `--install` installs it (bash: `~/.local/share/bash-completion/completions/stride`; PowerShell: `stride-completion.ps1` next to the profile, loaded from `profile.ps1`). The script asks `stride` itself through System.CommandLine's `[suggest]` directive, so it needs no update when commands change.
 - `stride self update` / `stride version` — manage and inspect the CLI itself.
 
 `studio`, `new` and `upgrade` choose among the installed versions as `stride sdk install` does among the published ones: `--version` takes an exact version or a line (`4.5`), `--prerelease` and `--nightly` widen what the newest version or the newest of a line may be, and `--tag` takes only a studio's custom builds (`mystudio`) or the local builds of one checkout (`dev8`). `stride studio --nightly` opens the newest installed nightly or release, `stride studio --tag dev8` the build of checkout 8.
@@ -85,7 +86,7 @@ dotnet build build/package.proj -t:PackageCli   # -> bin/cli/Stride.Cli.<version
 
 # Versioning
 
-The launcher versions are in [Stride.Launcher.Version.props](Stride.Launcher/Stride.Launcher.Version.props): `StrideLauncherToolVersion` for the .NET tool, bumped for each release, and `StrideLauncherBootstrapperVersion` for the bootstrapper and StrideSetup, bumped only when the bootstrapper changes. A pre-release adds `-p:VersionSuffix=beta1`, and only launchers that opted in update to it. See [docs/launcher/packaging.md](../../docs/launcher/packaging.md#versions).
+The launcher versions are in [Stride.Launcher.Version.props](Stride.Launcher/Stride.Launcher.Version.props): `StrideLauncherToolVersion` for the .NET tool, bumped for each release, and `StrideLauncherBootstrapperVersion` for the bootstrapper and StrideSetup, bumped only when the bootstrapper or its setup changes. A pre-release adds `-p:VersionSuffix=beta1`, and only launchers that opted in update to it. See [docs/launcher/packaging.md](../../docs/launcher/packaging.md#versions).
 
 The CLI is versioned independently of the engine (SemVer in [`Stride.Cli/Stride.Cli.csproj`](Stride.Cli/Stride.Cli.csproj)) and released by [`.github/workflows/release-cli.yml`](../../.github/workflows/release-cli.yml). See [docs/build/versioning.md](../../docs/build/versioning.md#stride-cli).
 

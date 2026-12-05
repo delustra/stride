@@ -76,49 +76,24 @@
 
     <StrideCompileAssetUpToDateCheckFileBase>$([MSBuild]::NormalizePath('$(ProjectDir)', '$(IntermediateOutputPath)', 'stride\assetcompiler-uptodatecheck'))</StrideCompileAssetUpToDateCheckFileBase>
 
-    <!--The AssetCompiler runs on the build host: it loads host-built engine assemblies for type
-        discovery only, so it resolves project references for the host's native graphics API -
-        never the device API a project targets (the device asset output is driven by the
-        platform switch). Prefer D3D11 on Windows since it's the most universally-available
-        host API, but if a single-API build excluded it, fall back to whichever API IS being
-        built - otherwise the AssetCompiler would look for D3D11 assemblies that don't exist.-->
+    <!-- The API of a multi-API host (StrideMultiGraphicsApiHost: a Windows game test, Game Studio) in its asset build: the
+         compiler runs on it, loads the project with it, and compiles the assets of its one data folder for it.
+         Direct3D11 on Windows when the build holds it, else the API it builds. -->
     <StrideHostGraphicsApi Condition="'$(StrideHostGraphicsApi)' == '' And $([MSBuild]::IsOSPlatform('Windows')) And ($(_StrideGraphicsApis.Contains('Direct3D11')) Or '$(StrideGraphicsApi)' == 'Direct3D11')">Direct3D11</StrideHostGraphicsApi>
     <StrideHostGraphicsApi Condition="'$(StrideHostGraphicsApi)' == '' And $([MSBuild]::IsOSPlatform('Windows')) And '$(StrideGraphicsApi)' != ''">$(StrideGraphicsApi)</StrideHostGraphicsApi>
     <StrideHostGraphicsApi Condition="'$(StrideHostGraphicsApi)' == '' And $([MSBuild]::IsOSPlatform('Windows'))">Direct3D11</StrideHostGraphicsApi>
     <StrideHostGraphicsApi Condition="'$(StrideHostGraphicsApi)' == ''">Vulkan</StrideHostGraphicsApi>
   </PropertyGroup>
 
-  <!-- Inline task: the state of each file as "full path|last write time (UTC)|size", a missing file as its path alone.
+  <!-- The state of each file as "full path|last write time (UTC)|size", a missing file as its path alone.
        Ordinal-sorted, so the list changes only when a file does (glob enumeration order is unspecified). -->
-  <UsingTask TaskName="StrideGetFileStates"
-             TaskFactory="RoslynCodeTaskFactory"
-             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
-    <ParameterGroup>
-      <Files  ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
-      <States ParameterType="System.String[]" Output="true" />
-    </ParameterGroup>
-    <Task>
-      <Using Namespace="System.Globalization" />
-      <Using Namespace="System.IO" />
-      <Using Namespace="System.Linq" />
-      <Code Type="Fragment" Language="cs"><![CDATA[
-        States = Files
-          .Select(x => new FileInfo(x.GetMetadata("FullPath")))
-          .Select(x => x.Exists ? x.FullName + "|" + x.LastWriteTimeUtc.ToString("o", CultureInfo.InvariantCulture) + "|" + x.Length.ToString(CultureInfo.InvariantCulture) : x.FullName)
-          .OrderBy(x => x, System.StringComparer.Ordinal)
-          .ToArray();
-      ]]></Code>
-    </Task>
-  </UsingTask>
+  <UsingTask TaskName="StrideGetFileStates" AssemblyFile="$(StrideBuildTasksAssembly)" />
   <!-- Up-to-date check of the asset build: it runs when an input differs from the last successful build (another date, older or newer,
        or another size) or an output is missing. After a successful build, the asset compiler lists its inputs (wildcards included) in
        .inputs and its outputs in .outputs; the targets then write .inputs.expanded, the state of each input file, and touch .stamp.
        Each build writes .inputs.expanded again, only when it differs: then it is newer than .stamp.
        The files of the compiler are inputs too: in a source checkout they change with the engine, with no change in the game. -->
   <Target Name="_StrideCollectUpToDateCheckInputDesignTime" Condition="'$(StrideIsExecutable)' == 'true'" DependsOnTargets="_StridePrepareAssetCompiler">
-    <PropertyGroup>
-      <_StrideAssetCompilerFiles>$([System.IO.Path]::GetDirectoryName('$(StrideCompileAssetCommand)'))/**/*.dll</_StrideAssetCompilerFiles>
-    </PropertyGroup>
     <ReadLinesFromFile File="$(StrideCompileAssetUpToDateCheckFileBase).inputs" Condition="Exists('$(StrideCompileAssetUpToDateCheckFileBase).inputs')">
       <Output TaskParameter="Lines" ItemName="_StrideAssetInputPattern"/>
     </ReadLinesFromFile>
@@ -165,6 +140,10 @@
     </PropertyGroup>
 
     <Error Condition="!Exists('$(StrideCompileAssetCommand)')" Text="Stride AssetCompiler could not be found (Command: &quot;$(StrideCompileAssetCommand)&quot;)"/>
+    <PropertyGroup>
+      <!-- The files of the compiler, inputs of the up-to-date checks -->
+      <_StrideAssetCompilerFiles>$([System.IO.Path]::GetDirectoryName('$(StrideCompileAssetCommand)'))/**/*.dll</_StrideAssetCompilerFiles>
+    </PropertyGroup>
 
     <!-- Host for the compiler process. The compiler loads the project's assemblies and the MSBuild of this build's
          .NET SDK (STRIDE_MSBUILD_SDK), so it runs on the higher of the project's and the SDK's .NET major when that is
@@ -174,6 +153,12 @@
       <_StrideAssetCompilerSdkDirectory Condition="'$(NETCoreSdkBundledVersionsProps)' != ''">$([System.IO.Path]::GetDirectoryName($([MSBuild]::NormalizePath('$(NETCoreSdkBundledVersionsProps)'))))</_StrideAssetCompilerSdkDirectory>
       <_StrideAssetCompilerSdkMajor>$([System.Text.RegularExpressions.Regex]::Match('$(NETCoreSdkVersion)', '^(\d+)\.').Groups[1].Value)</_StrideAssetCompilerSdkMajor>
       <_StrideAssetCompilerEnvVars Condition="'$(_StrideAssetCompilerSdkDirectory)' != ''">STRIDE_MSBUILD_SDK=$(_StrideAssetCompilerSdkDirectory)</_StrideAssetCompilerEnvVars>
+      <!-- A Windows game test holds the API-dependent assemblies in a subfolder per API, so the compiler, and its build
+           slaves through the environment, run on the test's host API to load them. Other projects leave the compiler on
+           its default API: some asset compilers create a GPU device, which must work on the build machine. -->
+      <_StrideAssetCompilerGraphicsApiEnvVar Condition="'$(StrideMultiGraphicsApiHost)' == 'true'">STRIDE_GRAPHICS_API=$(StrideHostGraphicsApi)</_StrideAssetCompilerGraphicsApiEnvVar>
+      <_StrideAssetCompilerEnvVars Condition="'$(_StrideAssetCompilerEnvVars)' != '' And '$(_StrideAssetCompilerGraphicsApiEnvVar)' != ''">$(_StrideAssetCompilerEnvVars);$(_StrideAssetCompilerGraphicsApiEnvVar)</_StrideAssetCompilerEnvVars>
+      <_StrideAssetCompilerEnvVars Condition="'$(_StrideAssetCompilerEnvVars)' == ''">$(_StrideAssetCompilerGraphicsApiEnvVar)</_StrideAssetCompilerEnvVars>
       <_StrideAssetCompilerMajor>$([System.Text.RegularExpressions.Regex]::Match('$(StrideCompileAssetCommand)', '[\\/]net(\d+)\.\d+').Groups[1].Value)</_StrideAssetCompilerMajor>
       <!-- The outer build of a multi-targeting project has no TargetFramework; the editor loads the first one, so do we. -->
       <_StrideProjectTargetFramework>$(TargetFramework)</_StrideProjectTargetFramework>
@@ -234,7 +219,10 @@
       <!-- The assets of a portable build are those of the desktop OS that builds: desktop assets are the same on each -->
       <_StrideAssetCompilerPlatform Condition="'$(_StrideAssetCompilerPlatform)' == ''">$(StridePlatform)</_StrideAssetCompilerPlatform>
       <_StrideAssetCompilerPlatform Condition="'$(_StrideAssetCompilerPlatform)' == ''">$(StrideHostPlatform)</_StrideAssetCompilerPlatform>
-      <StrideCompileAssetCommandProxy>$(StrideCompileAssetCommandProxy) $(StrideCompileAssetOptions) --disable-auto-compile --project-configuration &quot;$(Configuration)&quot; --platform=$(_StrideAssetCompilerPlatform) --project-configuration=$(Configuration) --compile-property:StrideGraphicsApi=$(StrideHostGraphicsApi) --output-path=&quot;$(StrideCompileAssetOutputPath)&quot; --build-path=&quot;$(StrideCompileAssetBuildPath)&quot; --msbuild-uptodatecheck-filebase=&quot;$(StrideCompileAssetUpToDateCheckFileBase)&quot;</StrideCompileAssetCommandProxy>
+      <!-- The assets (the effects) are compiled for the API the project runs; a multi-API host has one data folder for all its APIs -->
+      <_StrideAssetCompilerGraphicsApi>$(StrideGraphicsApi)</_StrideAssetCompilerGraphicsApi>
+      <_StrideAssetCompilerGraphicsApi Condition="'$(StrideMultiGraphicsApiHost)' == 'true'">$(StrideHostGraphicsApi)</_StrideAssetCompilerGraphicsApi>
+      <StrideCompileAssetCommandProxy>$(StrideCompileAssetCommandProxy) $(StrideCompileAssetOptions) --disable-auto-compile --project-configuration &quot;$(Configuration)&quot; --platform=$(_StrideAssetCompilerPlatform) --project-configuration=$(Configuration) --compile-property:StrideGraphicsApi=$(_StrideAssetCompilerGraphicsApi) --output-path=&quot;$(StrideCompileAssetOutputPath)&quot; --build-path=&quot;$(StrideCompileAssetBuildPath)&quot; --msbuild-uptodatecheck-filebase=&quot;$(StrideCompileAssetUpToDateCheckFileBase)&quot;</StrideCompileAssetCommandProxy>
       <!-- Load the session from the .sdbuild manifest chain (positional input). -->
       <StrideCompileAssetCommandProxy>$(StrideCompileAssetCommandProxy) &quot;$(StrideAssetBuildManifestPath)&quot;</StrideCompileAssetCommandProxy>
       <StrideCompileAssetCommandProxy Condition="'$(StrideBuildEngineLogVerbose)' != ''">$(StrideCompileAssetCommandProxy) --verbose</StrideCompileAssetCommandProxy>
@@ -278,7 +266,7 @@
            crash surfaces in that GameStudio like a managed one, instead of only the default store. -->
       <_StrideCompileAssetAdoptEnvVars Condition="'$(StrideCrashDir)' != ''">STRIDE_CRASH_DIR=$(StrideCrashDir)</_StrideCompileAssetAdoptEnvVars>
 
-      <!-- The compiler's environment: the SDK it loads, then the crash capture. -->
+      <!-- The compiler's environment: the SDK and the graphics API it loads, then the crash capture. -->
       <_StrideCompileAssetEnvVars>$(_StrideAssetCompilerEnvVars)</_StrideCompileAssetEnvVars>
       <_StrideCompileAssetEnvVars Condition="'$(_StrideCompileAssetEnvVars)' != '' And '$(_StrideCompileAssetCrashEnvVars)' != ''">$(_StrideCompileAssetEnvVars);$(_StrideCompileAssetCrashEnvVars)</_StrideCompileAssetEnvVars>
       <_StrideCompileAssetEnvVars Condition="'$(_StrideCompileAssetEnvVars)' == ''">$(_StrideCompileAssetCrashEnvVars)</_StrideCompileAssetEnvVars>
@@ -296,9 +284,10 @@
          that a crash report was saved. A crash (native access violation or an unhandled exception) exits with an
          abnormal code, unlike a clean asset error (BuildResultCode: 1 build error, 2 command-line error, 100
          cancelled). ErrorAndContinue (not true=WarnAndContinue) keeps the compiler's echoed error lines as errors,
-         not warnings; the <Error> below re-fails the build. EnvironmentVariables carries the SDK and the crash-capture
-         env (createdump + crash-dir routing). -->
-    <Exec WorkingDirectory="$(TargetDir)" Command="$(StrideCompileAssetCommandProxy)" EnvironmentVariables="$(_StrideCompileAssetEnvVars)" ContinueOnError="ErrorAndContinue" StandardOutputImportance="$(_StrideCompileAssetOutputImportance)">
+         not warnings; the <Error> below re-fails the build. EnvironmentVariables carries the SDK, the graphics API and the
+         crash-capture env (createdump + crash-dir routing). YieldDuringToolExecution lets the node build other projects while the
+         compiler runs, as Csc does. -->
+    <Exec WorkingDirectory="$(TargetDir)" Command="$(StrideCompileAssetCommandProxy)" EnvironmentVariables="$(_StrideCompileAssetEnvVars)" ContinueOnError="ErrorAndContinue" StandardOutputImportance="$(_StrideCompileAssetOutputImportance)" YieldDuringToolExecution="$(YieldDuringToolExecution)">
       <Output TaskParameter="ExitCode" PropertyName="_StrideCompileAssetExitCode" />
     </Exec>
 
@@ -313,7 +302,7 @@
     <Exec Condition="'@(_StrideNativeCrashDump)' != ''"
           WorkingDirectory="$(TargetDir)"
           EnvironmentVariables="$(_StrideCompileAssetAdoptEnvVars)"
-          Command="$(StrideAssetCompilerHost) &quot;$(StrideCompileAssetCommand)&quot; crash-adopt --dump-dir=&quot;$([System.IO.Path]::TrimEndingDirectorySeparator('$(_StrideCompileAssetNativeDumpDir)'))&quot; --platform=$(_StrideAssetCompilerPlatform) --project-configuration=&quot;$(Configuration)&quot; --compile-property:StrideGraphicsApi=$(StrideHostGraphicsApi)"
+          Command="$(StrideAssetCompilerHost) &quot;$(StrideCompileAssetCommand)&quot; crash-adopt --dump-dir=&quot;$([System.IO.Path]::TrimEndingDirectorySeparator('$(_StrideCompileAssetNativeDumpDir)'))&quot; --platform=$(_StrideAssetCompilerPlatform) --project-configuration=&quot;$(Configuration)&quot; --compile-property:StrideGraphicsApi=$(_StrideAssetCompilerGraphicsApi)"
           ContinueOnError="true" />
 
     <!-- A native crash that produced a dump is already reported by crash-adopt above; otherwise (a crash with no
@@ -447,60 +436,17 @@
   </Target>
 
   <!-- Pack target. This file is imported before NuGet's pack targets, which read BeforePack into PackDependsOn.
-       BeforePack runs before Build in a dotnet pack, so the target builds first, as GenerateNuspec does. -->
+       A package built against the Stride packages always packs its Stride package. -->
   <PropertyGroup>
-    <BeforePack>$(BeforePack);_StridePrepareAssetsForPack</BeforePack>
-    <_StridePackBuildFirst Condition="'$(NoBuild)' != 'true'">Build</_StridePackBuildFirst>
+    <StridePackAssets Condition="'$(StridePackAssets)' == ''">true</StridePackAssets>
   </PropertyGroup>
-  <Target Name="_StridePrepareAssetsForPack" DependsOnTargets="$(_StridePackBuildFirst);_StridePrepareAssetCompiler;_StrideInferEditorToolkit;_StrideResolveCompanionProjects">
-    <!-- Exec in a separate process so the asset compiler assembly isn't locked during rebuild. -->
-    <!-- Declare the host-loadable asset assembly (this package's own dll under lib/<tfm>/) so a consumer
-         loads the build matching its asset compiler runtime. Enumerate the produced TFMs (multi-TFM:
-         $(TargetFrameworks); single: $(TargetFramework)) and keep only the host-compatible ones the asset
-         compiler can load - a base netX.0 (no platform suffix) or a net*-windows* - emitting one entry
-         per match (';'-separated; the consumer picks the one matching its runtime). -->
-    <PropertyGroup Condition="'$(StrideContainsAssetTypes)' == 'true'">
-      <_StrideSingleTargetFramework>$(TargetFramework)</_StrideSingleTargetFramework>
-      <_StrideSingleTargetFramework Condition="$(TargetFramework.EndsWith('-windows')) And '$(TargetPlatformVersion)' != ''">$(TargetFramework)$(TargetPlatformVersion)</_StrideSingleTargetFramework>
-    </PropertyGroup>
-    <ItemGroup Condition="'$(StrideContainsAssetTypes)' == 'true'">
-      <_StrideAssetAssemblyTfm Include="$(TargetFrameworks)" Condition="'$(TargetFrameworks)' != ''" />
-      <_StrideAssetAssemblyTfm Include="$(_StrideSingleTargetFramework)" Condition="'$(TargetFrameworks)' == ''" />
-      <_StrideHostAssetAssemblyTfm Include="@(_StrideAssetAssemblyTfm)"
-                                   Condition="!$([System.String]::Copy('%(Identity)').Contains('-')) Or $([System.String]::Copy('%(Identity)').Contains('-windows'))" />
-      <_StrideHostAssetAssembly Include="lib/%(_StrideHostAssetAssemblyTfm.Identity)/$(AssemblyName).dll" />
-    </ItemGroup>
-    <PropertyGroup Condition="'$(StrideContainsAssetTypes)' == 'true'">
-      <_StridePackHostAssembliesArg>@(_StrideHostAssetAssembly->' --pack-host-assembly=&quot;%(Identity)&quot;', '')</_StridePackHostAssembliesArg>
-    </PropertyGroup>
-    <PropertyGroup Condition="'$(StrideAssetNamespace)' != ''">
-      <_StridePackAssetNamespaceArg> --pack-asset-namespace=&quot;$(StrideAssetNamespace)&quot;</_StridePackAssetNamespaceArg>
-    </PropertyGroup>
-    <!-- Companion packages (StrideCompanionProject / StrideCompanionPackage, resolved by _StrideResolveCompanionProjects):
-         the packed sdpkg declares their id, version and kind. The asset compiler loads the Assets ones, the editor
-         every one; the game never references them. A companion states its own kind (StridePackageKind). -->
+  <Import Project="$(MSBuildThisFileDirectory)Stride.PackAssets.targets" Condition="'$(_StridePackAssetsImported)' != 'true'" />
+  <Target Name="_StrideGetPackAssetsCommand" DependsOnTargets="_StridePrepareAssetCompiler">
     <PropertyGroup>
-      <_StridePackCompanionArg>@(_StrideCompanion->' --pack-companion=&quot;%(Kind):%(PackageId):%(PackageVersion):%(Replaces):%(Toolkit)&quot;', '')</_StridePackCompanionArg>
-      <_StridePackKindArg Condition="'$(StridePackageKind)' != ''"> --pack-kind=&quot;$(StridePackageKind)&quot;</_StridePackKindArg>
-      <_StridePackKindArg Condition="'$(StrideEditorToolkit)' != ''">$(_StridePackKindArg) --pack-toolkit=&quot;$(StrideEditorToolkit)&quot;</_StridePackKindArg>
-      <!-- The packed sdpkg carries the version of its NuGet package, which a project without a version in its sdpkg has nowhere else -->
-      <_StridePackKindArg Condition="'$(PackageVersion)' != ''">$(_StridePackKindArg) --pack-version=&quot;$(PackageVersion)&quot;</_StridePackKindArg>
+      <_StridePackAssetsCommand>$(StrideAssetCompilerHost) &quot;$(StrideCompileAssetCommand)&quot; pack</_StridePackAssetsCommand>
+      <_StridePackAssetsToolFiles>$(_StrideAssetCompilerFiles)</_StridePackAssetsToolFiles>
+      <_StridePackAssetsEnvironment>$(_StrideAssetCompilerEnvVars)</_StridePackAssetsEnvironment>
     </PropertyGroup>
-    <Error Condition="'$(StrideContainsAssetTypes)' == 'true' And '@(_StrideHostAssetAssembly)' == ''"
-           Text="StrideContainsAssetTypes=true but none of the target framework(s) '$(TargetFrameworks)$(TargetFramework)' is host-compatible: the asset compiler needs a base netX.0 or net*-windows* build to load. A mobile-only asset package can't ship a host-loadable assembly." />
-    <Exec Command="$(StrideAssetCompilerHost) &quot;$(StrideCompileAssetCommand)&quot; pack &quot;$(MSBuildProjectFullPath)&quot; --build-path=&quot;$([MSBuild]::NormalizePath('$(ProjectDir)', '$(BaseIntermediateOutputPath)', 'stride\pack'))&quot;$(_StridePackHostAssembliesArg)$(_StridePackAssetNamespaceArg)$(_StridePackCompanionArg)$(_StridePackKindArg)" EnvironmentVariables="$(_StrideAssetCompilerEnvVars)" ConsoleToMsBuild="true">
-      <Output TaskParameter="ConsoleOutput" ItemName="PackAssetsLine" />
-    </Exec>
-    <ItemGroup>
-      <PackAssetsLine Update="@(PackAssetsLine)">
-        <SourcePath>$([System.String]::new('%(Identity)').Split('|')[0])</SourcePath>
-        <PackagePath>$([System.String]::new('%(Identity)').Split('|')[1])</PackagePath>
-      </PackAssetsLine>
-      <None Include="%(PackAssetsLine.SourcePath)">
-        <Pack>true</Pack>
-        <PackagePath>%(PackAssetsLine.PackagePath)</PackagePath>
-      </None>
-    </ItemGroup>
   </Target>
 
   <Target Name="StrideAssetUpdateGeneratedFiles" DependsOnTargets="_StridePrepareAssetCompiler" Condition="'$(StrideCompilerSkipBuild)' != 'true'">
