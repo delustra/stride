@@ -6,6 +6,8 @@
     <!-- Starts on the next .NET major when its own is not installed; its own is preferred when present. -->
     <RollForward>Major</RollForward>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <!-- AnyCPU, not the x64 that the RID gives: the win-arm64 apphost of the package runs the same assembly. -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
     <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
     <AssemblyName>Stride.GameStudio</AssemblyName>
@@ -264,6 +266,43 @@
   <Target Name="_StrideGameStudioCopyPackageInstall" DependsOnTargets="$(_StridePackBuildFirst)">
     <ItemGroup>
       <None Include="..\..\tools\Stride.PackageInstall\bin\$(Configuration)\*.*" PackagePath="tools/" Pack="true" />
+    </ItemGroup>
+  </Target>
+  <!-- Windows on Arm: tools/<tfm>/win-arm64/ holds the files of tools/<tfm>/ with an arm64 apphost. The resolver
+       restores the native libraries for the RID of the process, so this Game Studio runs as an arm64 process. -->
+  <ItemGroup>
+    <PackageDownload Include="Microsoft.NETCore.App.Host.win-arm64" Version="[$(BundledNETCoreAppPackageVersion)]" />
+  </ItemGroup>
+  <PropertyGroup>
+    <TargetsForTfmSpecificContentInPackage>$(TargetsForTfmSpecificContentInPackage);_StrideIncludeArm64GameStudio</TargetsForTfmSpecificContentInPackage>
+  </PropertyGroup>
+  <Target Name="_StrideCreateArm64AppHost" DependsOnTargets="_GetAppHostCreationConfiguration"
+          Inputs="@(IntermediateAssembly)" Outputs="$(IntermediateOutputPath)win-arm64\$(AssemblyName).exe">
+    <PropertyGroup>
+      <_StrideArm64AppHostSource>$(NuGetPackageRoot)microsoft.netcore.app.host.win-arm64\$(BundledNETCoreAppPackageVersion.ToLowerInvariant())\runtimes\win-arm64\native\apphost.exe</_StrideArm64AppHostSource>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(_StrideArm64AppHostSource)')" Text="The win-arm64 apphost is missing: $(_StrideArm64AppHostSource). Restore the project again." />
+    <MakeDir Directories="$(IntermediateOutputPath)win-arm64" />
+    <CreateAppHost AppHostSourcePath="$(_StrideArm64AppHostSource)"
+                   AppHostDestinationPath="$(IntermediateOutputPath)win-arm64\$(AssemblyName).exe"
+                   AppBinaryName="$(AssemblyName)$(TargetExt)"
+                   IntermediateAssembly="@(IntermediateAssembly->'%(FullPath)')"
+                   WindowsGraphicalUserInterface="$(_UseWindowsGraphicalUserInterface)"
+                   Retries="$(CopyRetryCount)"
+                   RetryDelayMilliseconds="$(CopyRetryDelayMilliseconds)"
+                   DisableCetCompat="$(_DisableCetCompat)" />
+  </Target>
+  <Target Name="_StrideIncludeArm64GameStudio" DependsOnTargets="_GetBuildOutputFilesWithTfm;_StrideCreateArm64AppHost">
+    <PropertyGroup>
+      <!-- NuGet's folder name: net11.0-windows -> net11.0-windows7.0 -->
+      <_StrideArm64ToolsFolder>tools/$(TargetFramework)/win-arm64</_StrideArm64ToolsFolder>
+      <_StrideArm64ToolsFolder Condition="'$(TargetPlatformVersion)' != '' and !$(TargetFramework.EndsWith($(TargetPlatformVersion)))">tools/$(TargetFramework)$(TargetPlatformVersion)/win-arm64</_StrideArm64ToolsFolder>
+    </PropertyGroup>
+    <ItemGroup>
+      <_StrideArm64ToolFile Include="@(BuildOutputInPackage)" Condition="'%(BuildOutputInPackage.TargetPath)' == '' and '%(Filename)%(Extension)' != '$(AssemblyName).exe'" TargetPath="%(Filename)%(Extension)" />
+      <_StrideArm64ToolFile Include="@(BuildOutputInPackage)" Condition="'%(BuildOutputInPackage.TargetPath)' != '' and '%(BuildOutputInPackage.TargetPath)' != '$(AssemblyName).exe'" />
+      <_StrideArm64ToolFile Include="$(IntermediateOutputPath)win-arm64\$(AssemblyName).exe" TargetPath="$(AssemblyName).exe" />
+      <TfmSpecificPackageFile Include="@(_StrideArm64ToolFile)" PackagePath="$(_StrideArm64ToolsFolder)/%(_StrideArm64ToolFile.TargetPath)" />
     </ItemGroup>
   </Target>
   <Import Project="$(StrideRoot)sources/sdk/Stride.Build.Sdk.Editor/Sdk/Sdk.targets" />
