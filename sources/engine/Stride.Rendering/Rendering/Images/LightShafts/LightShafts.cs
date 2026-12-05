@@ -476,9 +476,19 @@ namespace Stride.Rendering.Images
 
                         // Draw
                         if (currentDraw.IndexBuffer == null)
-                            commandList.Draw(currentDraw.DrawCount, currentDraw.StartLocation);
+                        {
+                            if (currentDraw.IndirectArguments != null)
+                                commandList.DrawInstanced(currentDraw.IndirectArguments, currentDraw.IndirectArgumentsOffset);
+                            else
+                                commandList.Draw(currentDraw.DrawCount, currentDraw.StartLocation);
+                        }
                         else
-                            commandList.DrawIndexed(currentDraw.DrawCount, currentDraw.StartLocation);
+                        {
+                            if (currentDraw.IndirectArguments != null)
+                                commandList.DrawIndexedInstanced(currentDraw.IndirectArguments, currentDraw.IndirectArgumentsOffset);
+                            else
+                                commandList.DrawIndexed(currentDraw.DrawCount, currentDraw.StartLocation);
+                        }
                     }
                 }
             }

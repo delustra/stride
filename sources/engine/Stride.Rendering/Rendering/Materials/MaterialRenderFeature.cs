@@ -230,7 +230,8 @@ namespace Stride.Rendering.Materials
                                 IndexBuffer = oldMeshDraw.IndexBuffer,
                                 DrawCount = oldMeshDraw.DrawCount,
                                 StartLocation = oldMeshDraw.StartLocation,
-                                IndirectDrawing = oldMeshDraw.IndirectDrawing,
+                                IndirectArguments = oldMeshDraw.IndirectArguments,
+                                IndirectArgumentsOffset = oldMeshDraw.IndirectArgumentsOffset,
                                 PrimitiveType = tessellationState.Method.GetPrimitiveType(),
                             };
 

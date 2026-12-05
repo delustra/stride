@@ -241,47 +241,23 @@ namespace Stride.Rendering
                 commandList.SetDescriptorSets(0, descriptorSetsLocal);
 
                 // Draw
-                if (drawData.IndexBuffer is null)
+                if (drawData.IndexBuffer == null)
                 {
-                    if (drawData.IndirectDrawing is null) //direct drawing
-                    {
-                        if (renderMesh.InstanceCount > 0)
-                            commandList.DrawInstanced(drawData.DrawCount, renderMesh.InstanceCount, drawData.StartLocation);
-                        else
-                            commandList.Draw(drawData.DrawCount, drawData.StartLocation);
-                    }
-                    else // indirect drawing
-                    {
-                        if (drawData.IndirectDrawing.DrawAuto)
-                        {
-                            commandList.DrawAuto();
-                        }
-                        else
-                        {
-                            commandList.DrawInstanced(drawData.IndirectDrawing.ArgumentBuffer, drawData.IndirectDrawing.AlignedByteOffset);
-                        }
-                    }
+                    if (drawData.IndirectArguments != null)
+                        commandList.DrawInstanced(drawData.IndirectArguments, drawData.IndirectArgumentsOffset);
+                    else if (renderMesh.InstanceCount > 0)
+                        commandList.DrawInstanced(drawData.DrawCount, renderMesh.InstanceCount, drawData.StartLocation);
+                    else
+                        commandList.Draw(drawData.DrawCount, drawData.StartLocation);
                 }
                 else
                 {
-                    if (drawData.IndirectDrawing is null) //direct drawing
-                    {
-                        if (renderMesh.InstanceCount > 0)
-                            commandList.DrawIndexedInstanced(drawData.DrawCount, renderMesh.InstanceCount, drawData.StartLocation);
-                        else
-                            commandList.DrawIndexed(drawData.DrawCount, drawData.StartLocation);
-                    }
-                    else // indirect drawing
-                    {
-                        if (drawData.IndirectDrawing.DrawAuto)
-                        {
-                            // throw exception? DrawAuto should not have an index buffer, as it always comes from the stream out stage
-                        }
-                        else
-                        { 
-                            commandList.DrawIndexedInstanced(drawData.IndirectDrawing.ArgumentBuffer, drawData.IndirectDrawing.AlignedByteOffset);
-                        }
-                    }
+                    if (drawData.IndirectArguments != null)
+                        commandList.DrawIndexedInstanced(drawData.IndirectArguments, drawData.IndirectArgumentsOffset);
+                    else if (renderMesh.InstanceCount > 0)
+                        commandList.DrawIndexedInstanced(drawData.DrawCount, renderMesh.InstanceCount, drawData.StartLocation);
+                    else
+                        commandList.DrawIndexed(drawData.DrawCount, drawData.StartLocation);
                 }
             }
         }

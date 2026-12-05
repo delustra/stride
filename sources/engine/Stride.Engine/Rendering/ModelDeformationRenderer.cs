@@ -781,7 +781,9 @@ internal sealed class ModelDeformationRenderer : IModelDeformer, IDisposable
                     DrawCount = source.Draw.DrawCount,
                     StartLocation = source.Draw.StartLocation,
                     IndexBuffer = source.Draw.IndexBuffer,
-                    VertexBuffers = [shared.SourceStream, batch.Binding(Slot)]
+                    VertexBuffers = [shared.SourceStream, batch.Binding(Slot)],
+                    IndirectArguments = source.Draw.IndirectArguments,
+                    IndirectArgumentsOffset = source.Draw.IndirectArgumentsOffset,
                 }
             };
             batch.Bind(Slot, Mesh);
