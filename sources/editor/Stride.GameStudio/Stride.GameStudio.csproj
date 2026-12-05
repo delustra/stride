@@ -282,6 +282,7 @@
       <_StrideArm64AppHostSource>$(NuGetPackageRoot)microsoft.netcore.app.host.win-arm64\$(BundledNETCoreAppPackageVersion.ToLowerInvariant())\runtimes\win-arm64\native\apphost.exe</_StrideArm64AppHostSource>
     </PropertyGroup>
     <Error Condition="!Exists('$(_StrideArm64AppHostSource)')" Text="The win-arm64 apphost is missing: $(_StrideArm64AppHostSource). Restore the project again." />
+    <MakeDir Directories="$(IntermediateOutputPath)win-arm64" />
     <CreateAppHost AppHostSourcePath="$(_StrideArm64AppHostSource)"
                    AppHostDestinationPath="$(IntermediateOutputPath)win-arm64\$(AssemblyName).exe"
                    AppBinaryName="$(AssemblyName)$(TargetExt)"
