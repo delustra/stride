@@ -49,10 +49,14 @@ jobs:
 
       # The first push creates the feed. --skip-existing: Stride.CrashReporter has a version of its own,
       # the same in many builds. The prune then keeps the 5 newest builds of each package.
+      # R2 refuses the FULL_OBJECT checksum the AWS SDK adds by default to the multipart uploads of the
+      # packages from 16 MB on; Sleet 7.2.0 has no setting for it, so the SDK reads it from the environment.
       - name: Push
         env:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
         run: |
           set -euo pipefail
           dotnet tool install --tool-path .sleet Sleet --version 7.2.0
