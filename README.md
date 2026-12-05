@@ -17,52 +17,31 @@
 
 # About this fork (delustra/stride, branch `crafter`)
 
-This fork is the engine of CrafterDudes. The `crafter` branch is upstream `master` with the changes
-below merged in, each from a branch of its own. `master` mirrors stride3d/stride and carries none of
-them.
+The engine of CrafterDudes: upstream `master` with the changes below, each merged from a branch of its own.
+`master` mirrors stride3d/stride.
+
+Upstream in `crafter`: `master` at [935c01107](https://github.com/stride3d/stride/commit/935c01107) (2026-12-05), version 4.5.9.
 
 | Change | Branch | Upstream | What it does |
 | --- | --- | --- | --- |
-| Collider change in place | `fix/compound-change-in-place` | [#3532](https://github.com/stride3d/stride/pull/3532) | A collider change reshapes a live collidable in place and moves its constraints with the center of mass; the contacts of the old shape end, and each interpolation pose shifts by its own orientation |
-| Game Studio on Windows on Arm | `feat/gamestudio-win-arm64` | fork-only | The WPF Game Studio package also holds a win-arm64 apphost over the same AnyCPU assembly, in `tools/<tfm>/win-arm64/`, so Game Studio runs as an arm64 process and restores the arm64 natives. The launcher and `stride studio` still start the x64 one |
-| Pack (Crafter) workflow | `crafter` only | fork-only | `.github/workflows/pack-crafter.yml` builds a ref's NuGet packages for Windows and Linux as `<MajorMinor.Patch>-crafter.<run>` and publishes them to the `engine-packages-<ref>` release; a build of `crafter` also goes to the NuGet feed (`publish-crafter-feed.yml`, see below) |
+| Collider change in place | `fix/compound-change-in-place` | [#3532](https://github.com/stride3d/stride/pull/3532) | A collider change reshapes a live collidable in place and moves its constraints with the center of mass |
+| Game Studio on Windows on Arm | `feat/gamestudio-win-arm64` | fork-only | The WPF Game Studio package also holds a win-arm64 apphost, so Game Studio runs as an arm64 process |
+| Pack (Crafter) | `crafter` only | fork-only | `pack-crafter.yml` builds the NuGet packages of a ref; `publish-crafter-feed.yml` puts the builds of `crafter` on the feed |
 
-`crafter` is built on upstream `master`: the Pack (Crafter) commits, then a merge of each change's
-branch. To update it, merge upstream `master` into it and merge again each branch that moved, or build it again
-that way on a newer `master` (as on 2026-11-17, the state before kept as the tag `crafter-pre-rebuild`, on
-2026-11-18, on 2026-11-23 and on 2026-12-02).
-When a change lands upstream, its row goes. Every merge into `crafter` keeps this table in step.
-
-The engine stays on .NET 10, as upstream. A game on .NET 11 uses it as it is: Game Studio, the launcher and the CLI
-start again on the .NET of the game, and the asset compiler runs on the .NET of the game or of its SDK.
-
-Left out since 2026-11-18: the lighting sets (`feat/lighting-sets`, [#3946](https://github.com/stride3d/stride/pull/3946)).
-In upstream `master` now: the Pkcs fix (`System.Security.Cryptography.Pkcs` 10.0.15 over the 8.0.1 that NuGet.Packaging
-brings, so `fix/pkcs-11.0.0` is gone), and
-[#4044](https://github.com/stride3d/stride/pull/4044), which reads images with StbImageNext, so the engine no longer
-uses `SixLabors.ImageSharp` and the 3.2.0 update (`chore/imagesharp-3.2.0`) is no longer needed.
+To update `crafter`, merge upstream `master` into it, and merge again each branch that moved. When a change lands
+upstream, its row goes.
 
 ## The crafter builds
 
-The fork's engine is released as Stride custom builds with the tag `crafter`: `4.5.7-crafter.55` is run 55 of
-Pack (Crafter). Builds are started by hand: Actions, **Pack (Crafter)**, branch `crafter`, input `ref`. A build
-of `crafter` is pushed with [Sleet](https://github.com/emgarten/Sleet) to a static NuGet feed on Cloudflare R2,
-<https://nuget.delustra.com/index.json>. The feed keeps the 5 newest prereleases and 3 stable versions of each
-package.
-
-To see the builds in the Stride launcher and the `stride` CLI, add the feed to your NuGet config once:
+Each build is a Stride custom build with the tag `crafter`, `4.5.9-crafter.<run>`, on the NuGet feed
+<https://nuget.delustra.com/index.json>. Pack (Crafter) is started by hand. To see the builds in the launcher and the CLI:
 
 ```
 dotnet nuget add source https://nuget.delustra.com/index.json --name "Stride Crafter"
-stride sdk available --tag crafter
 stride sdk install --tag crafter
 ```
 
-The game floats to the newest build, `<StrideEngineVersion>4.5.*-crafter.*</StrideEngineVersion>`, and its
-`nuget.config` maps `Stride.*` to this feed, so the local `-dev` builds and the upstream releases never replace it.
-
-When a push fails half way, the feed index can list a package whose `.nupkg` is missing. Run
-**Publish (Crafter feed)** by hand with `force` on: it uploads every package of the last `crafter` build again.
+The game takes the newest one, `4.5.*-crafter.*`.
 
 # Welcome to the Stride Game Engine
 
