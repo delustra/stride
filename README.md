@@ -25,7 +25,8 @@ them.
 | --- | --- | --- | --- |
 | Collider change in place | `fix/compound-change-in-place` | [#3532](https://github.com/stride3d/stride/pull/3532) | A collider change reshapes a live collidable in place and moves its constraints with the center of mass; the contacts of the old shape end, and each interpolation pose shifts by its own orientation |
 | .NET 11 | `crafter` only | fork-only | The engine, editors, tools, tests, samples and templates target `net11.0` (`StrideFramework` and the TFMs derived from it), `global.json` pins SDK 11.0.100 and the CI workflows set up 11.0.x; the framework packages are on 11.0.0 (System.Text.Json, System.Management, Microsoft.Extensions.DependencyModel, Microsoft.Extensions.DependencyInjection.Abstractions, and the `System.Security.Cryptography.Pkcs` that the NuGet projects reference), the SDK-band ones on 11.0.100 (TemplateEngine, SourceLink, ApiCompat) and NuGet.* on 8.0.0, the version SDK 11 ships. The asset compiler's runtime config template no longer passes `GenerateRuntimeConfigDevFile`, which SDK 11 removed, and the NuGet resolver's bootstrap set takes `Microsoft.Extensions.FileProviders.Abstractions` and `Primitives` only when the build copies them (they are part of the .NET 11 runtime). `deps/AssemblyProcessor/net10.0` stays: the build loads the netstandard2.0 one |
-| Pack (Crafter) workflow | `crafter` only | fork-only | `.github/workflows/pack-crafter.yml` builds a ref's NuGet packages for Windows and Linux as `<MajorMinor.Patch>-dev.<run>` and publishes them to the `engine-packages-<ref>` release |
+| Game Studio on Windows on Arm | `feat/gamestudio-win-arm64` | fork-only | The WPF Game Studio package also holds a win-arm64 apphost over the same AnyCPU assembly, in `tools/<tfm>/win-arm64/`, so Game Studio runs as an arm64 process and restores the arm64 natives. The launcher and `stride studio` still start the x64 one |
+| Pack (Crafter) workflow | `crafter` only | fork-only | `.github/workflows/pack-crafter.yml` builds a ref's NuGet packages for Windows and Linux as `<MajorMinor.Patch>-crafter.<run>` and publishes them to the `engine-packages-<ref>` release; a build of `crafter` also goes to the NuGet feed (`publish-crafter-feed.yml`, see below) |
 
 `crafter` is built on upstream `master`: the Pack (Crafter) and .NET 11 commits, then a merge of each change's
 branch. To update it, merge upstream `master` into it and merge again each branch that moved, or build it again
@@ -38,6 +39,28 @@ In upstream `master` now: the Pkcs fix (`System.Security.Cryptography.Pkcs` 10.0
 brings, so `fix/pkcs-11.0.0` is gone; `crafter` keeps it on 11.0.0 with the other framework packages), and
 [#4044](https://github.com/stride3d/stride/pull/4044), which reads images with StbImageNext, so the engine no longer
 uses `SixLabors.ImageSharp` and the 3.2.0 update (`chore/imagesharp-3.2.0`) is no longer needed.
+
+## The crafter builds
+
+The fork's engine is released as Stride custom builds with the tag `crafter`: `4.5.7-crafter.55` is run 55 of
+Pack (Crafter). Builds are started by hand: Actions, **Pack (Crafter)**, branch `crafter`, input `ref`. A build
+of `crafter` is pushed with [Sleet](https://github.com/emgarten/Sleet) to a static NuGet feed on Cloudflare R2,
+<https://nuget.delustra.com/index.json>. The feed keeps the 5 newest prereleases and 3 stable versions of each
+package.
+
+To see the builds in the Stride launcher and the `stride` CLI, add the feed to your NuGet config once:
+
+```
+dotnet nuget add source https://nuget.delustra.com/index.json --name "Stride Crafter"
+stride sdk available --tag crafter
+stride sdk install --tag crafter
+```
+
+The game floats to the newest build, `<StrideEngineVersion>4.5.*-crafter.*</StrideEngineVersion>`, and its
+`nuget.config` maps `Stride.*` to this feed, so the local `-dev` builds and the upstream releases never replace it.
+
+When a push fails half way, the feed index can list a package whose `.nupkg` is missing. Run
+**Publish (Crafter feed)** by hand with `force` on: it uploads every package of the last `crafter` build again.
 
 # Welcome to the Stride Game Engine
 
