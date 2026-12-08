@@ -68,6 +68,7 @@ namespace Stride.Engine
         {
             Model = model;
             IsShadowCaster = true;
+            DrawsItself = true;
         }
 
         /// <summary>
@@ -143,6 +144,18 @@ namespace Stride.Engine
         [DefaultValue(true)]
         [Display("Cast shadows")]
         public bool IsShadowCaster { get; set; }
+
+        /// <summary>
+        /// Gets or sets a boolean indicating if this model component renders its meshes itself.
+        /// </summary>
+        /// <value><c>true</c> (the default) when the component renders its meshes.</value>
+        /// <remarks>
+        /// Set it to <c>false</c> when something else draws the meshes, for instance as instances of a shared instancing model.
+        /// Unlike a disabled component, the component still updates its skeleton, its blend matrices and its bounds, and still takes animations.
+        /// The value is not serialized.
+        /// </remarks>
+        [DataMemberIgnore]
+        public bool DrawsItself { get; set; }
 
         /// <summary>
         /// The render group for this component.
