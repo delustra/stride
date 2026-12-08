@@ -26,6 +26,7 @@ Upstream in `crafter`: `master` at [935c01107](https://github.com/stride3d/strid
 | --- | --- | --- | --- |
 | Collider change in place | `fix/compound-change-in-place` | [#3532](https://github.com/stride3d/stride/pull/3532) | A collider change reshapes a live collidable in place and moves its constraints with the center of mass |
 | Game Studio on Windows on Arm | `feat/gamestudio-win-arm64` | fork-only | The WPF Game Studio package also holds a win-arm64 apphost, so Game Studio runs as an arm64 process |
+| A model drawn elsewhere | `feat/model-drawn-elsewhere` | not proposed yet | `ModelComponent.DrawsItself`: a component with it false keeps its skeleton, bounds and animations and leaves its meshes to another renderer, which the game's instancing batches use |
 | Pack (Crafter) | `crafter` only | fork-only | `pack-crafter.yml` builds the NuGet packages of a ref; `publish-crafter-feed.yml` puts the builds of `crafter` on the feed |
 
 To update `crafter`, merge upstream `master` into it, and merge again each branch that moved. When a change lands
