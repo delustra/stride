@@ -113,7 +113,7 @@ namespace Stride.Rendering
             {
                 bool hasMorphs = item.Key.Morphs.Enabled && item.Key.Model?.Meshes.Exists(mesh => mesh.MorphTargets?.VertexCount > 0) == true;
                 bool hasSkinning = computeSkinning && item.Key.Model?.Meshes.Exists(mesh => mesh.Skinning != null) == true;
-                if (!item.Key.Enabled || item.Key.Model == null || (!hasMorphs && !hasSkinning))
+                if (!item.Key.Enabled || !item.Key.DrawsItself || item.Key.Model == null || (!hasMorphs && !hasSkinning))
                 {
                     deformationRenderer?.Remove(item.Key);
                     item.Value.Deformer = null;
@@ -160,10 +160,12 @@ namespace Stride.Rendering
                 {
                     var renderMesh = renderModel.Meshes[meshIndex];
 
-                    renderMesh.Enabled = modelComponent.Enabled;
+                    // A model whose meshes something else draws keeps its render meshes, disabled.
+                    var drawn = modelComponent.Enabled && modelComponent.DrawsItself;
+                    renderMesh.Enabled = drawn;
                     renderMesh.RenderGroup = modelComponent.RenderGroup;
 
-                    if (modelComponent.Enabled)
+                    if (drawn)
                     {
                         // Copy world matrix
                         var mesh = renderModel.Model.Meshes[sourceMeshIndex];
@@ -218,7 +220,7 @@ namespace Stride.Rendering
             if (model.Meshes.Count != renderModel.UniqueMeshCount)
                 goto RegenerateMeshes;
 
-            if (!modelComponent.Enabled)
+            if (!modelComponent.Enabled || !modelComponent.DrawsItself)
                 return;
 
             // Check materials

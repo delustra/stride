@@ -103,4 +103,31 @@ public class TestModelRenderStageSelection
             Assert.Equal(castsShadow, mesh.ActiveRenderStages[shadow.Index].Active);
         }
     }
+
+    [Fact]
+    public void AModelThatDoesNotDrawItselfKeepsItsRenderMeshesDisabled()
+    {
+        using var system = new RenderSystem();
+        using var visibility = new VisibilityGroup(system);
+        var processor = new ModelRenderProcessor { VisibilityGroup = visibility };
+        var model = new Model { Meshes = { new Mesh() }, Materials = { new Material { Passes = { new MaterialPass() } } } };
+        var component = new ModelComponent(model);
+        var entity = new Entity { component };
+        processor.ProcessEntityComponent(entity, component, false);
+
+        processor.Draw(null);
+        var mesh = processor.RenderModels[component].Meshes[0];
+        Assert.True(mesh.Enabled);
+
+        // The render mesh stays registered, so the model draws again without a new render object.
+        component.DrawsItself = false;
+        processor.Draw(null);
+        Assert.False(mesh.Enabled);
+        Assert.Contains(mesh, visibility.RenderObjects);
+
+        component.DrawsItself = true;
+        processor.Draw(null);
+        Assert.Same(mesh, processor.RenderModels[component].Meshes[0]);
+        Assert.True(mesh.Enabled);
+    }
 }
