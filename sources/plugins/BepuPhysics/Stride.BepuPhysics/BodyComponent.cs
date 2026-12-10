@@ -490,15 +490,45 @@ public class BodyComponent : CollidableComponent
         var bRef = BodyReference.Value;
         _nativeInertia = shapeInertia;
 
+        FollowCenterOfMass(bRef, centerOfMassShift);
+
+        bRef.SetLocalInertia(Kinematic ? new BodyInertia() : shapeInertia);
+        bRef.SetShape(shapeIndex);
+    }
+
+    /// <summary>
+    /// Moves this body as a reshape would have moved it if its center of mass had moved from <paramref name="previous"/> to <see cref="CollidableComponent.CenterOfMass"/> while it was in the simulation.
+    /// </summary>
+    /// <remarks>
+    /// Use it after restoring a pose, a velocity or constraints that were recorded against <paramref name="previous"/>, when the body took a collider whose center of mass differs while it was out of the simulation:
+    /// the pose moves so that the colliders stand where the recorded pose had them, the linear velocity keeps the motion of each point, and the local offsets of the constraints bound to this body keep their anchors.
+    /// It does nothing when the body is not in a simulation or the center of mass did not move.
+    /// </remarks>
+    public void ShiftCenterOfMassFrom(Vector3 previous)
+    {
+        if (BodyReference is not { } bRef)
+            return;
+
+        var shift = CenterOfMass - previous;
+        if (shift == Vector3.Zero)
+            return;
+
+        FollowCenterOfMass(bRef, shift);
+        bRef.UpdateBounds();
+        UpdateTransformationComponent(bRef.Pose.Position.ToStride(), bRef.Pose.Orientation.ToStride());
+    }
+
+    /// <summary>
+    /// Moves the pose, the interpolation poses, the linear velocity and the offsets of the bound constraints by <paramref name="centerOfMassShift"/>, a move of the center of mass in local space.
+    /// </summary>
+    private void FollowCenterOfMass(BodyReference bRef, Vector3 centerOfMassShift)
+    {
         var localShift = centerOfMassShift.ToNumeric();
         var worldShift = System.Numerics.Vector3.Transform(localShift, bRef.Pose.Orientation);
         bRef.Pose.Position += worldShift;
         bRef.Velocity.Linear += System.Numerics.Vector3.Cross(bRef.Velocity.Angular, worldShift);
         PreviousPose.Position += System.Numerics.Vector3.Transform(localShift, PreviousPose.Orientation);
         CurrentPose.Position += System.Numerics.Vector3.Transform(localShift, CurrentPose.Orientation);
-
-        bRef.SetLocalInertia(Kinematic ? new BodyInertia() : shapeInertia);
-        bRef.SetShape(shapeIndex);
 
         if (BoundConstraints is not null && centerOfMassShift != Vector3.Zero)
         {
