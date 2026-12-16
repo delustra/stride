@@ -300,6 +300,90 @@ namespace Stride.BepuPhysics.Tests
         }
 
         [Fact]
+        public static void SleepChangedTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var resting = new BodyComponent { Collider = new CompoundCollider { Colliders = { new BoxCollider() } }, InterpolationMode = InterpolationMode.Interpolated };
+                var dropped = new BodyComponent { Collider = new CompoundCollider { Colliders = { new BoxCollider() } } };
+                var floor = new Entity { new StaticComponent { Collider = new CompoundCollider { Colliders = { new BoxCollider { Size = new(10, 1, 10) } } } } };
+                var restingEntity = new Entity { resting };
+                restingEntity.Transform.Position.Y = 1f;
+
+                var woke = new List<BodyComponent>();
+                var fellAsleep = new List<BodyComponent>();
+                var raised = 0;
+                game.SceneSystem.SceneInstance.RootScene.Entities.AddRange(new[] { floor, restingEntity });
+                var simulation = resting.Simulation!;
+                simulation.SleepChanged += (sim, w, f) =>
+                {
+                    Assert.Same(simulation, sim);
+                    raised++;
+                    woke.AddRange(w);
+                    fellAsleep.AddRange(f);
+                };
+
+                // A body that is attached is awake and raises nothing
+                await simulation.AfterUpdate();
+                Assert.Empty(woke);
+
+                // The body comes to rest and the solver puts it to sleep
+                for (var tick = 0; tick < 600 && fellAsleep.Count == 0; tick++)
+                    await simulation.AfterUpdate();
+                Assert.Equal(new[] { resting }, fellAsleep);
+                Assert.Empty(woke);
+                Assert.False(resting.Awake);
+                Assert.Equal(resting.LinearVelocity, resting.PreviousLinearVelocity);
+
+                // The frames write its pose at rest and then leave its transform alone
+                await game.Script.NextFrame();
+                resting.Entity.Transform.UpdateWorldMatrix();
+                Assert.Equal(resting.Position.Y, resting.Entity.Transform.WorldMatrix.TranslationVector.Y, 3);
+                restingEntity.Transform.Position.X = 5f;
+                await simulation.AfterUpdate();
+                await game.Script.NextFrame();
+                Assert.Equal(5f, restingEntity.Transform.Position.X);
+                restingEntity.Transform.Position.X = 0f;
+
+                // A body that falls on it wakes it
+                fellAsleep.Clear();
+                var droppedEntity = new Entity { dropped };
+                droppedEntity.Transform.Position.Y = 3f;
+                game.SceneSystem.SceneInstance.RootScene.Entities.Add(droppedEntity);
+                for (var tick = 0; tick < 120 && woke.Count == 0; tick++)
+                    await simulation.AfterUpdate();
+                Assert.Equal(new[] { resting }, woke);
+
+                // A body forced asleep is reported in the tick that follows, with its island
+                woke.Clear();
+                var before = raised;
+                dropped.Awake = false;
+                await simulation.AfterUpdate();
+                Assert.Equal(before + 1, raised);
+                Assert.Contains(dropped, fellAsleep);
+                Assert.Contains(resting, fellAsleep);
+                Assert.Empty(woke);
+
+                // A body that is detached raises nothing
+                fellAsleep.Clear();
+                dropped.Awake = true;
+                await simulation.AfterUpdate();
+                woke.Clear();
+                droppedEntity.Scene = null;
+                for (var tick = 0; tick < 5; tick++)
+                    await simulation.AfterUpdate();
+                Assert.DoesNotContain(dropped, fellAsleep);
+                Assert.DoesNotContain(dropped, woke);
+
+                game.Exit();
+            });
+            RunGameTest(game);
+        }
+
+        [Fact]
         public static void OnTriggerRemovalTest()
         {
             var game = new GameTest();
