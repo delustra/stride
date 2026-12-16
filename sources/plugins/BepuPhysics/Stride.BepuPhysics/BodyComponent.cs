@@ -37,6 +37,14 @@ public class BodyComponent : CollidableComponent
     [DataMemberIgnore]
     internal NRigidPose PreviousPose, CurrentPose;
 
+    /// <summary> Whether the body was asleep at the end of the last tick, see <see cref="BepuSimulation.SleepChanged"/>. </summary>
+    [DataMemberIgnore]
+    internal bool Asleep;
+
+    /// <summary> The last tick at whose end the body was awake, see <see cref="BepuSimulation.SleepChanged"/>. </summary>
+    [DataMemberIgnore]
+    internal int AwakeAtTick;
+
     /// <summary>
     /// Constraints that currently references this body, may not be attached if they are not in a valid state
     /// </summary>
@@ -568,6 +576,7 @@ public class BodyComponent : CollidableComponent
             Simulation.Bodies[bHandle.Value] = this;
 
             Simulation.CollidableMaterials.Allocate(bHandle) = new();
+            Simulation.TrackAttached(this);
         }
 
         if (InterpolationMode != InterpolationMode.None)
