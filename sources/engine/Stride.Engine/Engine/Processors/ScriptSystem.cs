@@ -27,6 +27,7 @@ namespace Stride.Engine.Processors
         private readonly HashSet<ScriptComponent> registeredScripts = new();
         private readonly HashSet<ScriptComponent> scriptsToStart = new();
         private readonly HashSet<SyncScript> scriptsToReschedule = new();
+        private readonly HashSet<SyncScript> pausedScripts = new();
         private readonly Dictionary<long, (SchedulerEntry entry, HashSet<SyncScript> associatedCollection)> syncScriptByPriority = new();
         private readonly List<ScriptComponent> liveReloads = new();
         private readonly Stack<SchedulerEntry> schedulerPool = new();
@@ -100,6 +101,9 @@ namespace Stride.Engine.Processors
             foreach (var syncScript in scriptsToReschedule)
             {
                 TryUnscheduleSyncScript(syncScript);
+                if (pausedScripts.Contains(syncScript))
+                    continue;
+
                 syncScript.ScriptSystem = this;
                 syncScript.ScheduledPriorityForUpdate = syncScript.Priority | UpdateBit;
                 if (syncScriptByPriority.TryGetValue(syncScript.ScheduledPriorityForUpdate, out var data) == false)
@@ -203,6 +207,8 @@ namespace Stride.Engine.Processors
         {
             // Make sure it's not registered in any pending list
             var startWasPending = scriptsToStart.Remove(script);
+            if (script is SyncScript paused)
+                pausedScripts.Remove(paused);
             var wasRegistered = registeredScripts.Remove(script);
 
             if (!startWasPending && wasRegistered)
@@ -249,6 +255,37 @@ namespace Stride.Engine.Processors
             // Set live reloading mode until after being started
             newScript.IsLiveReloading = true;
         }
+
+        /// <summary>
+        /// Stops calling <see cref="SyncScript.Update"/> of <paramref name="script"/> while it stays in the scene.
+        /// </summary>
+        /// <remarks>
+        /// A script that has not started yet still starts; its updates begin only after <see cref="Resume"/>.
+        /// A script that leaves the scene is resumed, so it updates again when it comes back.
+        /// It does nothing for a script that is not in the script system.
+        /// </remarks>
+        /// <param name="script">The script to pause</param>
+        public void Pause(SyncScript script)
+        {
+            if (registeredScripts.Contains(script) && pausedScripts.Add(script))
+                TryUnscheduleSyncScript(script);
+        }
+
+        /// <summary>
+        /// Calls <see cref="SyncScript.Update"/> of <paramref name="script"/> again from the next frame, after <see cref="Pause"/>.
+        /// </summary>
+        /// <param name="script">The script to resume</param>
+        public void Resume(SyncScript script)
+        {
+            if (pausedScripts.Remove(script) && registeredScripts.Contains(script))
+                scriptsToReschedule.Add(script);
+        }
+
+        /// <summary>
+        /// Whether <see cref="Pause"/> stopped the updates of <paramref name="script"/>.
+        /// </summary>
+        /// <param name="script">The script</param>
+        public bool IsPaused(SyncScript script) => pausedScripts.Contains(script);
 
         internal void MarkAsPriorityChanged(SyncScript script)
         {

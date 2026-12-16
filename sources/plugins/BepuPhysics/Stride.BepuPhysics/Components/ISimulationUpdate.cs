@@ -63,6 +63,7 @@ public interface ISimulationUpdate : IComponent<ISimulationUpdate.SimUpdateProce
         private IServiceRegistry? _services;
         private BepuConfiguration _config = null!;
         private Dictionary<ISimulationUpdate, BepuSimulation> _simulations = new();
+        private Dictionary<ISimulationUpdate, BepuSimulation> _paused = new();
 
         public void SystemAdded(IServiceRegistry registryParam)
         {
@@ -78,9 +79,46 @@ public interface ISimulationUpdate : IComponent<ISimulationUpdate.SimUpdateProce
 
         public void RebindSimulation(ISimulationUpdate item)
         {
+            var paused = _paused.ContainsKey(item);
             OnComponentRemoved(item);
             OnComponentAdded(item);
+            if (paused)
+                Pause(item);
         }
+
+        /// <summary>
+        /// Stops calling <see cref="SimulationUpdate"/> and <see cref="AfterSimulationUpdate"/> of <paramref name="item"/> while it stays in the scene.
+        /// </summary>
+        /// <remarks>
+        /// <see cref="Simulation"/> still names the simulation of the item.
+        /// An item that leaves the scene is resumed, so it is called again when it comes back.
+        /// It does nothing for an item that is not in the scene or is a <see cref="CollidableComponent"/>.
+        /// </remarks>
+        public void Pause(ISimulationUpdate item)
+        {
+            if (_simulations.Remove(item, out var sim))
+            {
+                sim.Unregister(item);
+                _paused.Add(item, sim);
+            }
+        }
+
+        /// <summary>
+        /// Calls <see cref="SimulationUpdate"/> and <see cref="AfterSimulationUpdate"/> of <paramref name="item"/> again, after <see cref="Pause"/>.
+        /// </summary>
+        public void Resume(ISimulationUpdate item)
+        {
+            if (_paused.Remove(item, out var sim))
+            {
+                _simulations.Add(item, sim);
+                sim.Register(item);
+            }
+        }
+
+        /// <summary>
+        /// Whether <see cref="Pause"/> stopped the calls of <paramref name="item"/>.
+        /// </summary>
+        public bool IsPaused(ISimulationUpdate item) => _paused.ContainsKey(item);
 
         public void OnComponentAdded(ISimulationUpdate item)
         {
@@ -99,8 +137,9 @@ public interface ISimulationUpdate : IComponent<ISimulationUpdate.SimUpdateProce
 
             if (_simulations.Remove(item, out var sim))
                 sim.Unregister(item);
+            _paused.Remove(item);
         }
 
-        public bool TryGetSimulationOf(ISimulationUpdate item, [MaybeNullWhen(false)] out BepuSimulation sim) => _simulations.TryGetValue(item, out sim);
+        public bool TryGetSimulationOf(ISimulationUpdate item, [MaybeNullWhen(false)] out BepuSimulation sim) => _simulations.TryGetValue(item, out sim) || _paused.TryGetValue(item, out sim);
     }
 }
