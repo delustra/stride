@@ -12,28 +12,86 @@ namespace Stride.Core.IO;
 /// <typeparam name="T">The type of elements in the store.</typeparam>
 public abstract class Store<T> : IDisposable where T : new()
 {
-    // Disabled where byte-range locks are unsupported (macOS/iOS, filesystems such as WSL2 9p); contention is handled by LockFile retry.
-    private static bool LockEnabled = true;
+    // Spin first (per-entry writes are µs), then 1ms, then 5-25ms backoff; ~30s cap.
+    // After that, proceed unlocked rather than hang: persistent failure means something external is stuck.
+    private const int MaxLockAttempts = 2000;
 
-    // Retries on contention; only disables the global flag when the OS reports locking unsupported.
-    private static void LockFile(FileStream fileStream, long offset, long count, bool exclusive)
+    // Where byte-range locks don't work (NativeLockFile.SupportsByteRangeLocks), the store is locked as a whole, through the side file "<file>.lock".
+    private bool? useSideLockFile;
+
+    private static void WaitBeforeLockRetry(int attempt)
     {
-        // Spin first (per-entry writes are µs), then 1ms, then 5-25ms backoff; ~30s cap.
-        const int MaxAttempts = 2000;
-        for (int attempt = 0; attempt < MaxAttempts; attempt++)
+        if (attempt < 16) Thread.Yield();
+        else if (attempt < 64) Thread.Sleep(1);
+        else Thread.Sleep(5 + Random.Shared.Next(20));
+    }
+
+    // Retries on contention: Contended means the lock was given up.
+    private static NativeLockFile.FileLockResult LockFile(FileStream fileStream, long offset, long count, bool exclusive)
+    {
+        for (int attempt = 0; attempt < MaxLockAttempts; attempt++)
         {
             var result = NativeLockFile.TryAcquireFile(fileStream, offset, count, exclusive);
-            if (result == NativeLockFile.FileLockResult.Acquired) return;
-            if (result == NativeLockFile.FileLockResult.Unsupported)
-            {
-                LockEnabled = false;
-                return;
-            }
-            if (attempt < 16) Thread.Yield();
-            else if (attempt < 64) Thread.Sleep(1);
-            else Thread.Sleep(5 + Random.Shared.Next(20));
+            if (result != NativeLockFile.FileLockResult.Contended)
+                return result;
+            WaitBeforeLockRetry(attempt);
         }
-        // Give up and proceed unlocked rather than hang; persistent failure means something external is stuck.
+        return NativeLockFile.FileLockResult.Contended;
+    }
+
+    private static FileStream? LockSideFile(string path, bool exclusive)
+    {
+        for (int attempt = 0; attempt < MaxLockAttempts; attempt++)
+        {
+            try
+            {
+                if (NativeLockFile.TryOpenLockedFile(path + ".lock", exclusive) is { } sideFile)
+                    return sideFile;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // The side file can't be created, as next to a store in a read-only folder: proceed unlocked
+                return null;
+            }
+            WaitBeforeLockRetry(attempt);
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Locks the file of the store from <paramref name="position"/> to its end, until the returned lock is disposed.
+    /// </summary>
+    private StoreLock LockFrom(long position, bool exclusive)
+    {
+        if (stream is not FileStream fileStream)
+            return default;
+
+        useSideLockFile ??= !NativeLockFile.SupportsByteRangeLocks(fileStream);
+        if (useSideLockFile == false)
+        {
+            switch (LockFile(fileStream, position, long.MaxValue - position, exclusive))
+            {
+                case NativeLockFile.FileLockResult.Acquired:
+                    return new StoreLock(rangeFile: fileStream, rangePosition: position);
+                case NativeLockFile.FileLockResult.Contended:
+                    return default;
+                default:
+                    useSideLockFile = true;
+                    break;
+            }
+        }
+
+        return new StoreLock(sideFile: LockSideFile(fileStream.Name, exclusive));
+    }
+
+    private readonly struct StoreLock(FileStream? rangeFile = null, long rangePosition = 0, FileStream? sideFile = null) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (rangeFile != null)
+                NativeLockFile.TryUnlockFile(rangeFile, rangePosition, long.MaxValue - rangePosition);
+            sideFile?.Dispose();
+        }
     }
 
     protected Stream stream;
@@ -160,12 +218,7 @@ public abstract class Store<T> : IDisposable where T : new()
 
             // Acquire lock on end of file (for appending)
             // This will prevent another thread from writing at the same time, or reading before it is flushed.
-            if (LockEnabled && stream is FileStream fileStream)
-            {
-                LockFile(fileStream, indexStreamPosition, long.MaxValue - indexStreamPosition, true);
-            }
-
-            try
+            using (LockFrom(indexStreamPosition, exclusive: true))
             {
                 // Make sure we read up entries up to end of file (or skip it if AutoLoadNewValues is not set)
                 if (AutoLoadNewValues)
@@ -189,11 +242,6 @@ public abstract class Store<T> : IDisposable where T : new()
                     }
                 }
             }
-            finally
-            {
-                if (LockEnabled && stream is FileStream stream1)
-                    NativeLockFile.TryUnlockFile(stream1, indexStreamPosition, long.MaxValue - indexStreamPosition);
-            }
         }
     }
 
@@ -208,12 +256,7 @@ public abstract class Store<T> : IDisposable where T : new()
 
             // Acquire lock on end of file (for appending)
             // This will prevent another thread from writing at the same time, or reading before it is flushed.
-            if (LockEnabled && stream is FileStream fileStream)
-            {
-                LockFile(fileStream, indexStreamPosition, long.MaxValue - indexStreamPosition, true);
-            }
-
-            try
+            using (LockFrom(indexStreamPosition, exclusive: true))
             {
                 // Make sure we read up entries up to end of file (or skip it if AutoLoadNewValues is not set)
                 if (AutoLoadNewValues)
@@ -230,11 +273,6 @@ public abstract class Store<T> : IDisposable where T : new()
                     RemoveUnsaved(item, currentTransaction);
                     AddLoaded(item);
                 }
-            }
-            finally
-            {
-                if (LockEnabled && stream is FileStream stream1)
-                    NativeLockFile.TryUnlockFile(stream1, indexStreamPosition, long.MaxValue - indexStreamPosition);
             }
         }
     }
@@ -306,22 +344,11 @@ public abstract class Store<T> : IDisposable where T : new()
             // Note: Maybe we should release the lock quickly so that two threads can read at the same time?
             // Or if the previously described case doesn't happen, maybe no lock at all is required?
             // Otherwise, last possibility would be deterministic filesize (with size encoded at the beginning of each block).
-            if (LockEnabled && stream is FileStream fileStream)
-            {
-                LockFile(fileStream, position, long.MaxValue - position, false);
-            }
-
-            try
+            using (LockFrom(position, exclusive: false))
             {
                 // update the size after the lock
                 fileSize = stream.Length;
                 RefreshData(fileSize);
-            }
-            finally
-            {
-                // Release the lock
-                if (LockEnabled && stream is FileStream stream1)
-                    NativeLockFile.TryUnlockFile(stream1, position, long.MaxValue - position);
             }
 
             return true;

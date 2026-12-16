@@ -23,7 +23,6 @@ public static class AssetRegistry
 
     private static readonly Dictionary<Type, string?> RegisteredDefaultAssetExtension = [];
     private static readonly HashSet<Type> AssetTypes = [];
-    private static readonly HashSet<Type> RegisteredPackageSessionAnalysisTypes = [];
     private static readonly List<IAssetImporter> RegisteredImportersInternal = [];
     private static readonly Dictionary<Type, SortedList<string, PackageVersion>> RegisteredFormatVersions = [];
     private static readonly HashSet<Type> AlwaysMarkAsRootAssetTypes = [];
@@ -103,24 +102,6 @@ public static class AssetRegistry
         {
             RegisteredAssetFileExtensions.TryGetValue(extension, out var result);
             return result;
-        }
-    }
-
-    public static bool IsProjectCodeGeneratorAssetFileExtension(string? extension)
-    {
-        if (extension == null) return false;
-        lock (RegisteredAssetFileExtensions)
-        {
-            var valid = RegisteredAssetFileExtensions.ContainsKey(extension);
-            if (valid)
-            {
-                var type = RegisteredDefaultAssetExtension.Where(x => x.Value == extension).Select(x => x.Key).FirstOrDefault();
-                if (type != null)
-                {
-                    return typeof(IProjectFileGeneratorAsset).IsAssignableFrom(type);
-                }
-            }
-            return false;
         }
     }
 
@@ -214,14 +195,6 @@ public static class AssetRegistry
     public static string? GetDefaultExtension<T>() where T : Asset
     {
         return GetDefaultExtension(typeof(T));
-    }
-
-    public static IEnumerable<Type> GetPackageSessionAnalysisTypes()
-    {
-        lock (RegistryLock)
-        {
-            return RegisteredPackageSessionAnalysisTypes;
-        }
     }
 
     public static IAssetFactory<Asset>? GetAssetFactory(string typeName)
@@ -701,18 +674,6 @@ public static class AssetRegistry
                     }
                 }
 
-                // Package analyzers
-                if (assemblyScanTypes.Types.TryGetValue(typeof(PackageSessionAnalysisBase), out types))
-                {
-                    foreach (var type in types)
-                    {
-                        if (type.GetConstructor(Type.EmptyTypes) != null)
-                        {
-                            RegisteredPackageSessionAnalysisTypes.Add(type);
-                        }
-                    }
-                }
-
                 // Asset types (and Package type)
                 var assemblyContainsPackageType = assembly == typeof(Package).Assembly;
                 if (assemblyScanTypes.Types.TryGetValue(typeof(Asset), out types) || assemblyContainsPackageType)
@@ -817,8 +778,6 @@ public static class AssetRegistry
 
             if (AssetTypes.RemoveWhere(type => type.Assembly == assembly) > 0)
                 typesVersion++;
-
-            RegisteredPackageSessionAnalysisTypes.RemoveWhere(type => type.Assembly == assembly);
 
             for (var i = RegisteredImportersInternal.Count - 1; i >= 0; i--)
             {

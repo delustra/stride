@@ -513,7 +513,18 @@ public sealed partial class AssetCollectionViewModel : DispatcherViewModel, IAss
             // Add assets either that matches the filter or are currently selected.
             var filteredList = Assets.Where(x => selectedAssets.Contains(x) || Match(x)).ToList();
             var nameComparer = new NaturalStringComparer();
-            var assetNameComparer = new AnonymousComparer<AssetViewModel>((x, y) => nameComparer.Compare(x?.Name, y?.Name));
+            // List.Sort is not stable: assets of the same name (a model and its prefab) need more keys to keep one order on every run
+            var assetNameComparer = new AnonymousComparer<AssetViewModel>((x, y) =>
+            {
+                ArgumentNullException.ThrowIfNull(x);
+                ArgumentNullException.ThrowIfNull(y);
+                var r = nameComparer.Compare(x.Name, y.Name);
+                if (r == 0)
+                    r = nameComparer.Compare(x.TypeDisplayName, y.TypeDisplayName);
+                if (r == 0)
+                    r = string.CompareOrdinal(x.Url, y.Url);
+                return r == 0 ? x.Id.CompareTo(y.Id) : r;
+            });
 
             IComparer<AssetViewModel> comparer = sortRule switch
             {
@@ -694,6 +705,15 @@ public sealed partial class AssetCollectionViewModel : DispatcherViewModel, IAss
                 return;
             }
         }
+        foreach (var directory in directories ?? [])
+        {
+            if (!directory.CanDelete(out var error))
+            {
+                error = string.Format(Tr._p("Message", "{0} can't be deleted. {1}{2}"), directory.Name, Environment.NewLine, error);
+                await Dialogs.MessageBoxAsync(error, MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
+        }
         // Copy
         if (!await WriteToClipboardAsync(assetsToWrite))
         {
@@ -710,20 +730,10 @@ public sealed partial class AssetCollectionViewModel : DispatcherViewModel, IAss
         undoRedoService?.PushOperation(fixReferencesOperation);
         // Delete the assets
         DeleteAssets(assetList);
-        if (directories is not null)
+        // Delete the directories
+        foreach (var directory in directories ?? [])
         {
-            // Delete the directories
-            foreach (var directory in directories)
-            {
-                // Last-chance check (note that we already checked that the directories are not read-only)
-                if (!directory.CanDelete(out var error))
-                {
-                    error = string.Format(Tr._p("Message", "{0} can't be deleted. {1}{2}"), directory.Name, Environment.NewLine, error);
-                    await Dialogs.MessageBoxAsync(error, MessageBoxButton.OK, MessageBoxImage.Error);
-                    return;
-                }
-                directory.Delete();
-            }
+            directory.Delete();
         }
 
         if (transaction is not null)

@@ -14,7 +14,7 @@
              x:Class="Stride.Launcher.Views.MainView"
              x:DataType="vm:MainViewModel">
   <Grid ClipToBounds="True">
-    <DockPanel>
+    <DockPanel IsEnabled="{Binding UpdateDownloadText, Converter={x:Static ObjectConverters.IsNull}}">
       <!-- Status -->
       <Border DockPanel.Dock="Bottom"
               Background="{DynamicResource AccentBrush}"
@@ -40,7 +40,8 @@
                      Text="{Binding Source={x:Static srv:SelfUpdater.DisplayVersion}, StringFormat=Launcher v{0}}"/>
         </Grid>
       </Border>
-      <Grid ColumnDefinitions="Auto, *" Margin="10">
+      <!-- Centered past this width, so that the cards and the text stay readable on wide screens -->
+      <Grid ColumnDefinitions="Auto, *" Margin="10" MaxWidth="1920">
         <!-- FIRST COLUMN -->
         <DockPanel Grid.Column="0" Width="400" Margin="0 0 12 0">
           <Border Classes="card" DockPanel.Dock="Bottom"
@@ -209,19 +210,19 @@
                           HorizontalAlignment="Center"
                           Command="{Binding OpenUrlCommand}"
                           CommandParameter="{x:Static l:Urls.VisualStudio}"
-                          AutomationProperties.Name="{x:Static l:Strings.VisualStudioDownloadPage}"
+                          AutomationProperties.Name="{Binding VsixPackage2026.VisualStudioDownloadText}"
                           ToolTip.Tip="{Binding CommandParameter, StringFormat={x:Static l:Strings.ToolTipOpenLink}, RelativeSource={RelativeSource Self}}"
-                          Loaded="VisualStudioDownloadPage_Button_Loaded">
-                    <TextBlock Text="{x:Static l:Strings.VisualStudioDownloadPage}"
-                               FontSize="12" Margin="10,0"
-                               TextAlignment="Left" VerticalAlignment="Center" />
+                          IsVisible="{Binding !VsixPackage2026.IsVisualStudioInstalled}">
+                    <TextBlock Text="{Binding VsixPackage2026.VisualStudioDownloadText}"
+                               FontSize="12" Margin="10,0" TextWrapping="Wrap"
+                               TextAlignment="Center" VerticalAlignment="Center" />
                   </Button>
                 </DockPanel>
               </Border>
               <Border BorderBrush="{StaticResource TileBorderBrush}" BorderThickness="{StaticResource TileBorderThickness}">
-                <!-- Side by side: one row, which leaves more room to the list of Stride versions -->
-                <UniformGrid Columns="2">
-                  <UniformGrid.DataTemplates>
+                <!-- The extension, then the legacy one for older Stride projects, only when its Visual Studio is installed -->
+                <StackPanel>
+                  <StackPanel.DataTemplates>
                     <DataTemplate DataType="{x:Type vm:VsixVersionViewModel}">
                       <Grid Height="32">
                         <ProgressBar Minimum="0" Maximum="100" Value="{Binding CurrentProgress}"
@@ -233,10 +234,22 @@
                                     VerticalAlignment="Center"
                                     IsVisible="{Binding IsProcessing}" />
                         <Button Command="{Binding ExecuteActionCommand}"
-                                Content="{Binding Status}"
-                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                                 ToolTip.Tip="{Binding ToolTip}" ToolTip.ShowOnDisabled="True"
                                 IsVisible="{Binding !IsProcessing}">
+                          <!-- The legacy extension has a badge on the right; an invisible copy on the left keeps the text centered -->
+                          <Grid ColumnDefinitions="Auto,*,Auto">
+                            <Border Padding="5,1" CornerRadius="3" VerticalAlignment="Center" Opacity="0" IsVisible="{Binding IsLegacy}">
+                              <TextBlock Text="{x:Static l:Strings.BadgeLegacy}" FontSize="10" FontWeight="SemiBold" />
+                            </Border>
+                            <TextBlock Grid.Column="1" Text="{Binding Status}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis" />
+                            <Border Grid.Column="2" Padding="5,1" CornerRadius="3" VerticalAlignment="Center"
+                                    Background="{DynamicResource LegacyBadgeBackgroundBrush}" IsVisible="{Binding IsLegacy}">
+                              <TextBlock Text="{x:Static l:Strings.BadgeLegacy}" FontSize="10" FontWeight="SemiBold"
+                                         Foreground="{DynamicResource LegacyBadgeForegroundBrush}" />
+                            </Border>
+                          </Grid>
                           <Interaction.Behaviors>
                             <sd:BindCurrentToolTipStringBehavior ToolTipTarget="{Binding Launcher.CurrentToolTip}"
                                                                  DefaultValue="{x:Static l:Strings.ToolTipDefault}"/>
@@ -244,10 +257,10 @@
                         </Button>
                       </Grid>
                     </DataTemplate>
-                  </UniformGrid.DataTemplates>
-                  <ContentControl Margin="2" Content="{Binding VsixPackage2019}"/>
-                  <ContentControl Margin="2" Content="{Binding VsixPackage2022}"/>
-                </UniformGrid>
+                  </StackPanel.DataTemplates>
+                  <ContentControl Margin="2" Content="{Binding VsixPackage2026}"/>
+                  <ContentControl Margin="2" Content="{Binding VsixPackage2022}" IsVisible="{Binding VsixPackage2022.IsVisualStudioInstalled}"/>
+                </StackPanel>
               </Border>
             </StackPanel>
           </Border>
@@ -952,29 +965,10 @@
         </Grid>
 
         <!-- Release notes -->
-        <Grid Grid.Column="1"
-              Classes="rn-slide"
-              Classes.visible="{Binding ActiveReleaseNotes?.IsActive, FallbackValue={x:False}, TargetNullValue={x:False}}"
-              IsHitTestVisible="{Binding ActiveReleaseNotes?.IsActive, FallbackValue={x:False}, TargetNullValue={x:False}}"
-              IsEnabled="{Binding ActiveReleaseNotes?.IsActive, FallbackValue={x:False}, TargetNullValue={x:False}}">
-          <Grid.Styles>
-            <Style Selector="Grid.rn-slide.visible">
-              <Setter Property="RenderTransform" Value="translateX(0)"/>
-            </Style>
-            <Style Selector="Grid.rn-slide:not(.visible)">
-              <!--
-                This moves the panel beyond the rightmost side of the window.
-                The value here is based on the MaxWidth of the Launcher window (2560) - widfth of the first column (400).
-                It should be in sync with the same animation for the release note panel below.
-              -->
-              <Setter Property="RenderTransform" Value="translateX(2160px)"/>
-            </Style>
-          </Grid.Styles>
-          <Grid.Transitions>
-            <Transitions>
-              <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.5" Easing="CubicEaseInOut"/>
-            </Transitions>
-          </Grid.Transitions>
+        <vw:SlideOut Grid.Column="1"
+                     IsOpen="{Binding ActiveReleaseNotes?.IsActive, FallbackValue={x:False}, TargetNullValue={x:False}}"
+                     IsHitTestVisible="{Binding ActiveReleaseNotes?.IsActive, FallbackValue={x:False}, TargetNullValue={x:False}}"
+                     IsEnabled="{Binding ActiveReleaseNotes?.IsActive, FallbackValue={x:False}, TargetNullValue={x:False}}">
           <Border Classes="card" CornerRadius="{StaticResource ControlCornerRadius}"
                   Background="{DynamicResource NeutralBackgroundBrush}">
             <DockPanel>
@@ -1024,7 +1018,12 @@
                                        Markdown="{Binding ActiveReleaseNotes?.MarkdownContent}"
                                        BaseUri="{Binding ActiveReleaseNotes?.BaseUrl}"
                                        IsVisible="{Binding ActiveReleaseNotes?.IsLoaded, FallbackValue={x:False}, TargetNullValue={x:False}}"
-                                       ScrollViewer.AllowAutoHide="False" Padding="4" />
+                                       ScrollViewer.AllowAutoHide="False" Padding="4">
+                      <Interaction.Behaviors>
+                        <vw:MarkdownLinkStatusBehavior StatusTarget="{Binding CurrentToolTip}"
+                                                       DefaultValue="{x:Static l:Strings.ToolTipDefault}"/>
+                      </Interaction.Behaviors>
+                    </mv:MarkdownViewer>
                     <TextBlock Text="{x:Static l:Strings.NoReleaseNotes}"
                                TextWrapping="Wrap" FontSize="24" HorizontalAlignment="Center" VerticalAlignment="Center"
                                IsVisible="{Binding ActiveReleaseNotes?.IsUnavailable, FallbackValue={x:False}, TargetNullValue={x:False}}" />
@@ -1034,27 +1033,29 @@
                   </Grid>
             </DockPanel>
           </Border>
-        </Grid>
+        </vw:SlideOut>
       </Grid>
     </DockPanel>
     <!-- Announcements -->
-    <Border Classes="ann-slide"
-            Classes.visible="{Binding Announcement, Converter={sd:ObjectToBool}}"
-            IsHitTestVisible="{Binding Announcement, Converter={sd:ObjectToBool}}">
-      <Border.Styles>
-        <Style Selector="Border.ann-slide.visible">
-          <Setter Property="RenderTransform" Value="translateX(0)"/>
-        </Style>
-        <Style Selector="Border.ann-slide:not(.visible)">
-          <Setter Property="RenderTransform" Value="translateX(2160px)"/>
-        </Style>
-      </Border.Styles>
-      <Border.Transitions>
-        <Transitions>
-          <TransformOperationsTransition Property="RenderTransform" Duration="0:0:0.5" Easing="CubicEaseInOut"/>
-        </Transitions>
-      </Border.Transitions>
+    <vw:SlideOut IsOpen="{Binding Announcement, Converter={sd:ObjectToBool}}"
+                 IsHitTestVisible="{Binding Announcement, Converter={sd:ObjectToBool}}">
       <vw:Announcement DataContext="{Binding Announcement}" />
+    </vw:SlideOut>
+    <!-- An update of the launcher downloads: nothing may start meanwhile, since the launcher closes for the update right after -->
+    <Border Background="#80000000"
+            IsVisible="{Binding UpdateDownloadText, Converter={x:Static ObjectConverters.IsNotNull}}">
+      <Border Classes="card" Width="440" Padding="20"
+              HorizontalAlignment="Center" VerticalAlignment="Center"
+              Background="{DynamicResource MenuFlyoutPresenterBackground}">
+        <StackPanel Spacing="12">
+          <TextBlock Text="{Binding UpdateDownloadText}" TextWrapping="Wrap" />
+          <ProgressBar Minimum="0" Maximum="100" Height="6"
+                       Value="{Binding UpdateDownloadProgress}"
+                       IsIndeterminate="{Binding UpdateDownloadProgress, Converter={vw:ProgressToIndeterminatedConverter}}" />
+          <!-- Digits of one width: the size changes many times a second -->
+          <TextBlock Text="{Binding UpdateDownloadSize}" HorizontalAlignment="Right" FontFeatures="+tnum" Opacity="0.7" />
+        </StackPanel>
+      </Border>
     </Border>
   </Grid>
 </UserControl>

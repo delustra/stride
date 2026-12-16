@@ -24,17 +24,21 @@ public static class ScreenshotComparator
     /// <summary>LPIPS canonical eval resolution.</summary>
     private const int InputSize = 256;
 
+    /// <summary>How many vision checks run at the same time.</summary>
+    private const int VisionParallelism = 8;
+
     /// <summary>
     /// Compare every <paramref name="newDir"/>/&lt;sample&gt;/screenshots/&lt;frame&gt;.png against the matching
     /// baseline. <paramref name="sampleFilter"/> restricts to one sample by name. Per-frame thresholds
     /// emitted by the harness in done.json win over <paramref name="defaultThreshold"/>. Pass
     /// <paramref name="modelPath"/> to override where lpips_alex.onnx is read from (default looks in
     /// the executing assembly's <c>models/</c> sibling — works when the file is CopyToOutputDirectory'd
-    /// into the consumer's bin).
+    /// into the consumer's bin). <paramref name="prompt"/> gives the vision prompt of each sample (default: the gameplay
+    /// prompt).
     /// </summary>
-    public static List<ComparisonResult> Compare(string newDir, string baselineDir, string? sampleFilter = null, float defaultThreshold = DefaultThreshold, string? modelPath = null, ComparisonPrompt? defaultPrompt = null, bool deferWhenVisionUnavailable = false)
+    public static List<ComparisonResult> Compare(string newDir, string baselineDir, string? sampleFilter = null, float defaultThreshold = DefaultThreshold, string? modelPath = null, Func<string, ComparisonPrompt>? prompt = null, bool deferWhenVisionUnavailable = false)
     {
-        defaultPrompt ??= GameplayComparisonPrompt.Default;
+        prompt ??= _ => GameplayComparisonPrompt.Default;
         modelPath ??= Path.Combine(AppContext.BaseDirectory, "models", "lpips_alex.onnx");
         if (!File.Exists(modelPath))
             throw new FileNotFoundException($"LPIPS model not found at {modelPath}", modelPath);
@@ -42,6 +46,7 @@ public static class ScreenshotComparator
         using var session = new InferenceSession(modelPath, new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL });
 
         var results = new List<ComparisonResult>();
+        var visionFrames = new List<VisionFrame>();
         if (!Directory.Exists(newDir))
             throw new DirectoryNotFoundException($"--new dir not found: {newDir}");
 
@@ -101,16 +106,24 @@ public static class ScreenshotComparator
                         continue;
                     }
 
-                    var prompt = defaultPrompt with { ExtraHint = meta.ClaudeFallbackHint };
-                    var verdict = ClaudeVisionFallback.Compare(baselines, newPng, prompt);
-                    var detail = $"lpips drift (vs {baselines.Count} baseline(s)); claude: {verdict.Reason}";
-                    results.Add(new ComparisonResult(sample, frame, distance, frameThreshold,
-                        verdict.Pass ? "ok-via-claude" : "drift", detail, verdict.Reason));
+                    visionFrames.Add(new(sample, frame, distance, frameThreshold, baselines, newPng, prompt(sample) with { ExtraHint = meta.ClaudeFallbackHint }));
                     continue;
                 }
 
                 results.Add(new ComparisonResult(sample, frame, distance, frameThreshold, "drift", null));
             }
+        }
+
+        // Each vision check waits seconds on the network: ask them in parallel
+        var verdicts = new ClaudeVisionFallback.Verdict[visionFrames.Count];
+        Parallel.For(0, visionFrames.Count, new ParallelOptions { MaxDegreeOfParallelism = VisionParallelism },
+            i => verdicts[i] = ClaudeVisionFallback.Compare(visionFrames[i].Baselines, visionFrames[i].Capture, visionFrames[i].Prompt));
+        for (var i = 0; i < visionFrames.Count; i++)
+        {
+            var (sample, frame, distance, threshold, baselines, _, _) = visionFrames[i];
+            var verdict = verdicts[i];
+            var detail = $"lpips drift (vs {baselines.Count} baseline(s)); claude: {verdict.Reason}";
+            results.Add(new ComparisonResult(sample, frame, distance, threshold, verdict.Pass ? "ok-via-claude" : "drift", detail, verdict.Reason));
         }
 
         // Walk baselines that have no matching new capture (missing — capture probably failed).
@@ -235,6 +248,8 @@ public static class ScreenshotComparator
     }
 
     private readonly record struct FrameMetadata(float? Threshold, bool ClaudeFallbackEnabled, string? ClaudeFallbackHint);
+
+    private readonly record struct VisionFrame(string Sample, string Frame, float Distance, float Threshold, List<string> Baselines, string Capture, ComparisonPrompt Prompt);
 }
 
 /// <summary>One row per (sample, frame) compared. <see cref="Lpips"/> is null for status="new" / "missing" / "error".

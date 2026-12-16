@@ -44,8 +44,6 @@ namespace Stride.Graphics
         private const int TextureRowPitchAlignment = D3D12.TextureDataPitchAlignment;
         private const int TextureSubresourceAlignment = D3D12.TextureDataPlacementAlignment;
 
-        private int TexturePixelSize => Format.SizeInBytes;
-
         /// <summary>
         ///   A handle to the CPU-accessible Render Target View (RTV) Descriptor.
         /// </summary>
@@ -262,12 +260,10 @@ namespace Stride.Graphics
                     result.Throw();
 
                 var commandList = GraphicsDevice.NativeCopyCommandList;
+                GpuSyncPoint copySyncPoint;
                 lock (GraphicsDevice.NativeCopyCommandListLock)
                 {
-                    scoped ref var nullPipelineState = ref NullRef<ID3D12PipelineState>();
-                    result = commandList.Reset(GraphicsDevice.NativeCopyCommandAllocator, pInitialState: ref nullPipelineState);
-                    if (result.IsFailure)
-                        result.Throw();
+                    GraphicsDevice.ResetCopyCommandList();
 
                     // Upload data to the temporary texture (same logic as InitializeTexture)
                     scoped Span<PlacedSubresourceFootprint> placedSubresources = stackalloc PlacedSubresourceFootprint[subresourceCount];
@@ -341,7 +337,7 @@ namespace Stride.Graphics
                     if (result.IsFailure)
                         result.Throw();
 
-                    CopyFenceValue = GraphicsDevice.ExecuteAndWaitCopyQueueGPU();
+                    copySyncPoint = GraphicsDevice.ExecuteAndWaitCopyQueueGPU(this);
 
                     // Done writing the upload buffer: a replaced one is released only once the GPU is done with it
                     GraphicsDevice.ReleaseUploadBuffer(uploadLease);
@@ -349,7 +345,7 @@ namespace Stride.Graphics
 
                 // Defer temp texture release until the copy queue finishes executing.
                 // The copy commands reference this resource, so we can't release it immediately.
-                GraphicsDevice.CopyTemporaryResources.Enqueue(CopyFenceValue.Value, tempTexture);
+                GraphicsDevice.CopyTemporaryResources.Enqueue(copySyncPoint.Value, tempTexture);
                 tempTexture.Handle = null;
             }
 
@@ -394,11 +390,7 @@ namespace Stride.Graphics
                     var commandList = GraphicsDevice.NativeCopyCommandList;
                     lock (GraphicsDevice.NativeCopyCommandListLock)
                     {
-                        scoped ref var nullPipelineState = ref NullRef<ID3D12PipelineState>();
-                        result = commandList.Reset(GraphicsDevice.NativeCopyCommandAllocator, pInitialState: ref nullPipelineState);
-
-                        if (result.IsFailure)
-                            result.Throw();
+                        GraphicsDevice.ResetCopyCommandList();
 
                         GraphicsDevice.UploadBufferLease uploadLease = null;
                         if (hasInitData)
@@ -482,14 +474,11 @@ namespace Stride.Graphics
                         if (result.IsFailure)
                             result.Throw();
 
-                        var copyFenceValue = GraphicsDevice.ExecuteAndWaitCopyQueueGPU();
+                        GraphicsDevice.ExecuteAndWaitCopyQueueGPU(this);
 
                         // Done writing the upload buffer: a replaced one is released only once the GPU is done with it
                         if (uploadLease != null)
                             GraphicsDevice.ReleaseUploadBuffer(uploadLease);
-
-                        // Make sure any subsequent CPU access (i.e. MapSubresource) will wait for copy command list to be finished
-                        CopyFenceValue = copyFenceValue;
                     }
                 }
 
@@ -498,7 +487,7 @@ namespace Stride.Graphics
                 LayoutTracker.Initialize(needsInitCL ? desiredLayout : BarrierLayout.Common,
                                          ArraySize * MipLevelCount);
                 // A new resource: what the submissions left applies to the previous one
-                SubmittedLayouts = null;
+                SubmittedLayouts = default;
             }
 
             //

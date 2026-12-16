@@ -197,10 +197,16 @@ partial class PackageSession
     // A companion this host does not take can still be a project of the solution: its assembly is not loaded either
     private void SkipCompanionPackage(Package package, CompanionPackage companion, bool loadEditorPackages, string? editorToolkit, ILogger log)
     {
-        if (loadEditorPackages && companion.Kind == PackageKind.Editor && reportedOtherToolkitCompanions.Add(companion.Name ?? string.Empty))
-            log.Info($"[{companion.Name}], declared by [{package.Meta.Name}], is written for the {companion.Toolkit} editor; this editor ({editorToolkit ?? "no toolkit"}) does not load it.");
+        // Only logged when the package has no views for this editor: skipping the other toolkit's views is the usual case
+        if (loadEditorPackages && companion.Kind == PackageKind.Editor && !HasCompanionForToolkit(package, editorToolkit) && reportedOtherToolkitCompanions.Add(companion.Name ?? string.Empty))
+            log.Info($"[{companion.Name}], declared by [{package.Meta.Name}], is written for the {companion.Toolkit} editor, and [{package.Meta.Name}] declares no views for this editor ({editorToolkit ?? "no toolkit"}): they are missing here.");
 
         MarkSkippedProject(companion);
+    }
+
+    private static bool HasCompanionForToolkit(Package package, string? editorToolkit)
+    {
+        return editorToolkit is not null && package.CompanionPackages.Any(c => c.Kind == PackageKind.Editor && string.Equals(c.Toolkit, editorToolkit, StringComparison.OrdinalIgnoreCase));
     }
 
     private void MarkSkippedProject(CompanionPackage companion)
@@ -477,12 +483,11 @@ partial class PackageSession
         return OperatingSystem.IsWindows() ? $"net{version}.0-windows7.0" : $"net{version}.0";
     }
 
-    // The folder whose NuGet settings the restores use: the solution's, or for a session opened from a project (its
-    // SolutionPath is empty, not null) the first project's
-    private string? GetRootDirectory()
-    {
-        return HasSolution
-            ? Path.GetDirectoryName(SolutionPath.ToOSPath())
-            : Projects.OfType<SolutionProject>().Select(x => Path.GetDirectoryName(x.FullPath.ToOSPath())).FirstOrDefault();
-    }
+    /// <summary>
+    /// The folder whose NuGet settings the session's restores use, as <c>dotnet restore</c> does: the solution's, or the first
+    /// project's for a session opened from a project.
+    /// </summary>
+    public string? RootDirectory => HasSolution
+        ? Path.GetDirectoryName(SolutionPath.ToOSPath())
+        : Projects.OfType<SolutionProject>().Select(x => Path.GetDirectoryName(x.FullPath.ToOSPath())).FirstOrDefault();
 }

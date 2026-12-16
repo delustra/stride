@@ -177,10 +177,21 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
         return new(instruction.ResultId, instruction.ResultType);
     }
     public override SpirvValue CompileDot(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue a, SpirvValue b, TextLocation location = default)
-    {
-        var instruction = builder.Insert(new OpDot(context.GetOrRegister(functionType.ReturnType), context.Bound++, a.Id, b.Id));
-        return new(instruction.ResultId, instruction.ResultType);
-    }
+        => Dot(table, context, builder, a, b, location);
+
+    /// <summary>
+    /// The dot product of two values of the same type. OpDot takes only float vectors: the dot of two scalars is their
+    /// product, and the dot of two integer vectors is built from multiplications and additions.
+    /// </summary>
+    private static SpirvValue Dot(SymbolTable table, SpirvContext context, SpirvBuilder builder, SpirvValue a, SpirvValue b, TextLocation location)
+        => context.ReverseTypes[a.TypeId] switch
+        {
+            ScalarType => builder.BinaryOperation(table, context, a, Operator.Mul, b, location),
+            VectorType { BaseType: var baseType } when baseType.IsFloating() => new(builder.InsertData(new OpDot(context.GetOrRegister(baseType), context.Bound++, a.Id, b.Id))),
+            VectorType => IntegerDot(table, context, builder, a, b, location),
+            var type => throw new NotSupportedException($"Unsupported dot operand type: {type}"),
+        };
+
     public override SpirvValue CompileCross(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue a, SpirvValue b, TextLocation location = default) => CompileGLSLFloatBinaryCall(table, context, builder, functionType.ReturnType, Specification.GLSLOp.GLSLCross, a, b);
 
     public override SpirvValue CompileDeterminant(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, TextLocation location = default)
@@ -214,7 +225,7 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
             (ScalarType type1, VectorType type2) => builder.InsertData(new OpVectorTimesScalar(b.TypeId, context.Bound++, b.Id, a.Id)),
             (ScalarType type1, MatrixType type2) => builder.InsertData(new OpMatrixTimesScalar(b.TypeId, context.Bound++, b.Id, a.Id)),
             (VectorType type1, ScalarType type2) => builder.InsertData(new OpVectorTimesScalar(a.TypeId, context.Bound++, a.Id, b.Id)),
-            (VectorType type1, VectorType type2) when type1.Size == type2.Size => builder.InsertData(new OpDot(a.TypeId, context.Bound++, a.Id, b.Id)),
+            (VectorType type1, VectorType type2) when type1.Size == type2.Size => builder.InsertData(new OpDot(context.GetOrRegister(type1.BaseType), context.Bound++, a.Id, b.Id)),
             (VectorType type1, MatrixType type2) when type1.Size == type2.Columns => builder.InsertData(new OpMatrixTimesVector(context.GetOrRegister(new VectorType(type1.BaseType, type2.Rows)), context.Bound++, b.Id, a.Id)),
             (MatrixType type1, ScalarType type2) => builder.InsertData(new OpMatrixTimesScalar(a.TypeId, context.Bound++, a.Id, b.Id)),
             (MatrixType type1, VectorType type2) when type1.Rows == type2.Size => builder.InsertData(new OpVectorTimesMatrix(context.GetOrRegister(new VectorType(type1.BaseType, type1.Columns)), context.Bound++, b.Id, a.Id)),
@@ -546,10 +557,21 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
         var instruction = builder.Insert(new GLSLFma(a.TypeId, context.Bound++, context.GetGLSL(), a.Id, b.Id, c.Id));
         return new(instruction.ResultId, instruction.ResultType);
     }
+    // exp points to the temporary of the out argument, of the type of x, but GLSL.std.450 Frexp writes an int: it goes through an int temporary.
+    // The mantissa has the sign of x. FXC and DXIL drop it from their frexp, so the code takes the frexp of abs(x) and multiplies it by sign(x).
     public override SpirvValue CompileFrexp(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, SpirvValue exp, TextLocation location = default)
     {
-        var instruction = builder.Insert(new GLSLFrexp(context.GetOrRegister(functionType.ReturnType), context.Bound++, context.GetGLSL(), x.Id, exp.Id));
-        return new(instruction.ResultId, instruction.ResultType);
+        var xType = context.ReverseTypes[x.TypeId];
+        var intExpType = ScalarType.Int.GetVectorOrScalar(xType.GetElementCount());
+        var intExp = builder.AddFunctionVariable(context.GetOrRegister(new PointerType(intExpType, Specification.StorageClass.Function)), context.Bound++);
+        var abs = builder.Insert(new GLSLFAbs(x.TypeId, context.Bound++, context.GetGLSL(), x.Id));
+        var magnitude = builder.Insert(new GLSLFrexp(x.TypeId, context.Bound++, context.GetGLSL(), abs.ResultId, intExp));
+        var sign = builder.Insert(new GLSLFSign(x.TypeId, context.Bound++, context.GetGLSL(), x.Id));
+        var mantissa = builder.Insert(new OpFMul(x.TypeId, context.Bound++, magnitude.ResultId, sign.ResultId));
+        var intExpValue = builder.Insert(new OpLoad(context.GetOrRegister(intExpType), context.Bound++, intExp, null, []));
+        var expValue = builder.Convert(context, new(intExpValue.ResultId, intExpValue.ResultType), xType);
+        builder.Insert(new OpStore(exp.Id, expValue.Id, null, []));
+        return new(mantissa.ResultId, mantissa.ResultType);
     }
     public override SpirvValue CompileIsfinite(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, TextLocation location = default)
     {
@@ -563,7 +585,12 @@ internal class IntrinsicImplementations : IntrinsicsDeclarations
     }
     public override SpirvValue CompileIsnormal(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileLdexp(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, SpirvValue exp, TextLocation location = default) => throw new NotImplementedException();
-    public override SpirvValue CompileModf(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, SpirvValue ip, TextLocation location = default) => throw new NotImplementedException();
+    // ip points to the temporary of the out argument, of the type of x: the call converts it to the type of the argument
+    public override SpirvValue CompileModf(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue x, SpirvValue ip, TextLocation location = default)
+    {
+        var instruction = builder.Insert(new GLSLModf(context.GetOrRegister(functionType.ReturnType), context.Bound++, context.GetGLSL(), x.Id, ip.Id));
+        return new(instruction.ResultId, instruction.ResultType);
+    }
     public override SpirvValue CompileMsad4(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue reference, SpirvValue source, SpirvValue accum, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileProcess2DQuadTessFactorsAvg(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue RawEdgeFactors, SpirvValue InsideScale, SpirvValue RoundedEdgeFactors, SpirvValue RoundedInsideFactors, SpirvValue UnroundedInsideFactors, TextLocation location = default) => throw new NotImplementedException();
     public override SpirvValue CompileProcess2DQuadTessFactorsMax(SymbolTable table, SpirvContext context, SpirvBuilder builder, FunctionType functionType, SpirvValue RawEdgeFactors, SpirvValue InsideScale, SpirvValue RoundedEdgeFactors, SpirvValue RoundedInsideFactors, SpirvValue UnroundedInsideFactors, TextLocation location = default) => throw new NotImplementedException();

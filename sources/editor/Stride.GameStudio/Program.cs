@@ -47,6 +47,7 @@ using Stride.GameStudio.Services;
 using Stride.GameStudio.View;
 using Stride.GameStudio.ViewModels;
 using Stride.Graphics;
+using Stride.Shaders.Compiler;
 using EditorSettings = Stride.Core.Assets.Editor.Settings.EditorSettings;
 using MessageBox = System.Windows.MessageBox;
 using MessageBoxButton = System.Windows.MessageBoxButton;
@@ -139,9 +140,13 @@ public static partial class Program
         DiagLog($"Run entered. args=[{string.Join(", ", args)}]");
         AppDomain.CurrentDomain.UnhandledException += CurrentDomain_UnhandledException;
         AppDomain.CurrentDomain.UnhandledException -= StartupFailureDialog;
+        ShaderCorpusCapture.Enable();
+
         // The managed handlers above can't see a native access violation (native interop, GPU drivers) — it kills
         // the process first. Arm the native handler so such a crash is captured and offered to the reporter too.
         Stride.CrashReport.NativeCrashReporting.Install("GameStudio");
+        // The errors Game Studio recovers from are offered to the reporter too; it marks those the code of the project threw
+        NonFatalErrorReporting.Initialize("GameStudio", StrideVersion.NuGetVersion, Stride.Core.Reflection.AssemblyContainer.IsLoadedByContainer);
         // Sweep crash-routing dirs left by previous sessions.
         CompilerCrashRouting.PruneStaleSessions();
         // Lets the launcher see us during uninstall even when we run as a dotnet process (see HostInstanceMutex).
@@ -257,7 +262,7 @@ public static partial class Program
                 }
             }
 
-            // The session, or the .NET SDK that dotnet uses here, may need another .NET major than we run on: re-execute on
+            // The session, or the .NET SDK it must use here, may need another .NET major than we run on: re-execute on
             // it before any window. The AutoTesting host stays put.
             if (appHosted == null)
             {
@@ -270,6 +275,10 @@ public static partial class Program
                 if (hostDecision.Kind == DotNetHostSelector.DecisionKind.Missing)
                     initialSessionPath = null;
             }
+            // Announced from the start, in the process that stays (not one that re-executed above): opening the solution
+            // again, from Visual Studio for one, brings this Game Studio to the front while it is still starting.
+            if (!UPath.IsNullOrEmpty(initialSessionPath))
+                GameStudioSession.Announce(initialSessionPath.ToOSPath());
             // Past the host decision: these read the graphics API, i.e. load the staged graphics assembly.
             EditorPath.EditorTitle = StrideGameStudio.EditorNameWithGraphicsApi;
             EditorPath.EditorEnvironment = StrideGameStudio.EditorEnvironment;
@@ -415,7 +424,7 @@ public static partial class Program
 
             try
             {
-                // The SDK that dotnet uses for the session, as the host decision did
+                // The SDK of the session that this process's major loads, as the host decision expected
                 PackageSessionPublicHelper.FindAndSetMSBuildVersion(UPath.IsNullOrEmpty(initialSessionPath)
                     ? Environment.CurrentDirectory
                     : System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(initialSessionPath.ToOSPath())));
@@ -513,6 +522,14 @@ public static partial class Program
                     // The missing runtime or SDK was reported; nothing was loaded, so back to the window.
                     if (hostDecision.Kind == DotNetHostSelector.DecisionKind.Missing)
                         continue;
+                    // MSBuild was loaded before the session was known (the templates need it): a session whose global.json
+                    // picks another SDK opens in a new Game Studio, which loads that SDK's MSBuild
+                    if (!PackageSessionPublicHelper.IsLoadedMSBuildFor(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(sessionPath))))
+                    {
+                        Restart(sessionPath);
+                        app.Shutdown();
+                        return;
+                    }
                     completed = await editor.OpenSession(startupWindow.ExistingSessionPath);
                 }
                 // The user cancelled from the new/open project window, so exit the application

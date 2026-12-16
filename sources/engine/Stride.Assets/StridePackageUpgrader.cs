@@ -7,6 +7,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using Stride.Core.Assets;
 using Stride.Core;
 using Stride.Core.Assets.Diagnostics;
@@ -91,7 +92,7 @@ namespace Stride.Assets
                 }
 
                 if (isDirty)
-                    project.Save();
+                    VSProjectHelper.Save(project);
 
                 project.ProjectCollection.UnloadAllProjects();
                 project.ProjectCollection.Dispose();
@@ -103,6 +104,57 @@ namespace Stride.Assets
                 return false;
             }
         }
+
+        /// <inheritdoc/>
+        /// <remarks>
+        /// Every <c>Stride.*</c> reference above <paramref name="fromVersion"/> goes back to it, and <c>Stride.XunitRunner</c> back
+        /// to its name before 4.5. The references that steps above it add stay: those packages exist at every version an upgrade
+        /// starts from, and the steps add them only when they are missing. A reference set in an imported file
+        /// (<c>Directory.Build.props</c>) is shared with other projects, so the project is left as it is.
+        /// </remarks>
+        public override bool DowngradeProjectReferences(UFile projectFullPath, string fromVersion, UpgradeBackup backup, ILogger log)
+        {
+            var from = new PackageVersion(fromVersion);
+            var projectPath = projectFullPath.ToOSPath();
+            try
+            {
+                var project = VSProjectHelper.LoadProject(projectPath);
+                try
+                {
+                    var references = project.GetItems("PackageReference")
+                        .Where(x => x.EvaluatedInclude.StartsWith("Stride.", StringComparison.Ordinal) && !IsSkippedPackage(x.EvaluatedInclude))
+                        .Where(x => PackageVersion.TryParse(x.GetMetadataValue("Version"), out var version) && version.Version > from.Version)
+                        .ToList();
+                    if (references.Count == 0 || references.Any(x => x.IsImported || x.GetMetadata("Version").IsImported))
+                        return false;
+
+                    foreach (var reference in references)
+                    {
+                        if (from.Version < new System.Version(4, 5) && string.Equals(reference.EvaluatedInclude, "Stride.XunitRunner", StringComparison.OrdinalIgnoreCase))
+                            reference.Rename("xunit.runner.stride");
+                        reference.SetMetadataValue("Version", fromVersion).Xml.ExpressedAsAttribute = true;
+                    }
+                    backup?.Snapshot(projectPath);
+                    VSProjectHelper.Save(project);
+                    return true;
+                }
+                finally
+                {
+                    project.ProjectCollection.UnloadAllProjects();
+                    project.ProjectCollection.Dispose();
+                }
+            }
+            catch (Exception e)
+            {
+                log.Error($"Unable to put the Stride references of [{Path.GetFileName(projectPath)}] back to version [{fromVersion}]", e);
+                return false;
+            }
+        }
+
+        /// <inheritdoc/>
+        /// <remarks>Every <c>Stride.*</c> reference, as a game references the packages of one build.</remarks>
+        public override bool PinProjectReferences(UFile projectFullPath, string fromVersion, string version, UpgradeBackup backup, ILogger log)
+            => SetPackageReferences(projectFullPath, x => x.StartsWith("Stride.", StringComparison.Ordinal) && !IsSkippedPackage(x), fromVersion, version, backup, log);
 
         /// <summary>
         /// Declares the Roslyn-driven source-code migrations. Names are literal strings frozen at
@@ -226,6 +278,23 @@ namespace Stride.Assets
                     MethodOverrideRename("Stride.VirtualReality.TouchController", "IsTouchReleased", "IsRawTouchReleased", SyntaxKind.ProtectedKeyword)),
             ]);
 
+            registry.Code("4.5.10.0",
+            [
+                // 4.5.10: VR left Stride.Engine for the optional Stride.VirtualReality package: Game.VRDeviceSystem and
+                // ForwardRenderer.VRSettings are extension properties there, and the compositing types moved to its namespace.
+                Rewrite("Use `Game.VRDeviceSystem` and `ForwardRenderer.VRSettings` as extension members of `Stride.VirtualReality`",
+                    MemberToExtension("Stride.Engine.Game", "VRDeviceSystem", "Stride.VirtualReality"),
+                    MemberToExtension("Stride.Rendering.Compositing.ForwardRenderer", "VRSettings", "Stride.VirtualReality")),
+                Rewrite("Move the VR compositing types to `Stride.VirtualReality`, and rename `VRRendererSettings` to `VRHeadsetProvider`",
+                    TypeRename("Stride.Rendering.Compositing.VRRendererSettings", "Stride.VirtualReality.VRHeadsetProvider"),
+                    TypeRename("Stride.Rendering.Compositing.VRDeviceDescription", "Stride.VirtualReality.VRDeviceDescription"),
+                    TypeRename("Stride.Rendering.Compositing.VROverlayRenderer", "Stride.VirtualReality.VROverlayRenderer")),
+
+                // 4.5.10: the Oculus API is gone; Meta's runtime implements OpenXR.
+                Rewrite("Use `VRApi.OpenXR` in place of `VRApi.Oculus`, whose API is gone",
+                    MemberRename("Stride.VirtualReality.VRApi", "Oculus", "OpenXR")) with { MayChangeBehaviour = true },
+            ]);
+
             // Structural csproj migrations, gated by the version each change landed at. Run against the
             // NEW-version project (after the reference bump) by UpgradeBeforeAssembliesLoaded.
             registry.Project("4.1.0.0", "Target .NET 6, and remove the `Stride` reference of Linux and macOS executables", UpgradeProjectTo41);
@@ -239,6 +308,9 @@ namespace Stride.Assets
             registry.Project("4.5.7.0", "Raise the minimum Android version (`SupportedOSPlatformVersion`) of Android projects to Android 13 (API 33)", UpgradeAndroidToApi33);
             registry.Project("4.5.8.0", "Give an executable that names no platform the platform of the machine that upgrades it (`net10.0-windows` on Windows), since such an executable now runs on every desktop OS, with Vulkan only", UpgradePortableExecutable);
             registry.Project("4.5.9.0", "Set `StrideContainsAssetTypes` on a library that targets Windows only, since the asset compiler and Game Studio now load such a library only when it asks for it", UpgradeWindowsOnlyLibrary);
+            registry.Project("4.5.10.0", "Add a `Stride.VirtualReality` reference to a project that uses VR, since VR left `Stride.Engine`", UpgradeVirtualRealityPackage);
+            registry.Project("4.5.11.0", "Declare the textures, samplers and buffers of a `cbuffer` block in an `rgroup` of the same name in `.sdsl` files", UpgradeResourcesInCBuffers);
+            registry.Project("4.5.12.0", "Write `SamplerState` in place of the types `sampler` and `Sampler` in `.sdsl` files", UpgradeSamplerTypes);
         }
 
         private static bool IsSkippedPackage(string packageName)
@@ -269,6 +341,22 @@ namespace Stride.Assets
                 tfm = project.GetProperty("TargetFrameworks");
 
             return tfm is null || tfm.IsGlobalProperty ? null : tfm;
+        }
+
+        // A value that the project or its own imports set, not a default of the .NET SDK, of MSBuild, or of the packages the
+        // project restored before the upgrade (such as the targets of the old Stride packages)
+        private static bool IsSetByProject(Project project, string name)
+        {
+            var property = project.GetProperty(name);
+            if (property is null || property.EvaluatedValue.Length == 0)
+                return false;
+            if (property.Xml is null)
+                return property.IsGlobalProperty || property.IsEnvironmentProperty;
+
+            var file = property.Xml.ContainingProject.FullPath;
+            return !new[] { "NuGetPackageRoot", "NetCoreRoot", "MSBuildExtensionsPath" }
+                .Select(project.GetPropertyValue)
+                .Any(root => root.Length > 0 && file.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(root)) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
         }
 
         // 4.1: drop the old Stride ref from Linux/macOS executables (no longer needed for runtime.json),
@@ -461,11 +549,7 @@ namespace Stride.Assets
         internal static void UpgradeProjectTo45(ProjectUpgradeContext context)
         {
             var project = context.Project;
-
-            // Game.Audio is now an extension property, which needs C# 14
-            var languageVersion = project.GetPropertyValue("LangVersion");
-            if (double.TryParse(languageVersion, NumberStyles.Float, CultureInfo.InvariantCulture, out var version) && version < 14)
-                context.Log.Warning($"[{context.ProjectFullPath.GetFileName()}] sets LangVersion {languageVersion}: Game.Audio is now an extension property, which needs C# 14. Raise LangVersion, or use Services.GetService<AudioSystem>() instead.");
+            WarnIfBelowCSharp14(context, "Game.Audio is now an extension property", "Services.GetService<AudioSystem>()");
 
             var packageReferences = project.Xml.ItemGroups.SelectMany(g => g.Items).Where(x => x.ItemType == "PackageReference").ToArray();
             if (packageReferences.Any(x => string.Equals(x.Include, "Stride.Audio", StringComparison.OrdinalIgnoreCase))
@@ -495,6 +579,15 @@ namespace Stride.Assets
                 reference.AddMetadata(metadata.Name, metadata.Value, metadata.ExpressedAsAttribute);
             context.IsDirty = true;
             context.Log.Info($"Added the {packageId} package reference: {reason}.");
+        }
+
+        // Warns a project that sets a LangVersion below C# 14, which extension members need. The default of an old framework
+        // (C# 10 for net6.0) is not the project's choice: it gets C# 14 on net10.0.
+        private static void WarnIfBelowCSharp14(ProjectUpgradeContext context, string change, string instead)
+        {
+            var languageVersion = context.Project.GetPropertyValue("LangVersion");
+            if (IsSetByProject(context.Project, "LangVersion") && double.TryParse(languageVersion, NumberStyles.Float, CultureInfo.InvariantCulture, out var version) && version < 14)
+                context.Log.Warning($"[{context.ProjectFullPath.GetFileName()}] sets LangVersion {languageVersion}: {change}, and extension members need C# 14. Raise LangVersion, or use {instead} instead.");
         }
 
         // The asset file extensions whose asset types a plugin package's Assets companion holds, with that package:
@@ -604,6 +697,35 @@ namespace Stride.Assets
 
         private static string GetPluginPackagesStepHelpLink()
             => typeof(StridePackageUpgrader).GetCustomAttribute<PackageUpgraderAttribute>()!.GetHelpLink(PluginPackagesStepId, new PackageVersion("4.5.0"));
+
+        // Gives each file of the project that matches searchPattern, out of its build output and backups, to upgrade, which returns
+        // the new text and what changed, or null to leave the file as it is. The file keeps its encoding and its BOM.
+        private static void UpgradeTextFiles(ProjectUpgradeContext context, string searchPattern, Func<string, (string Text, string Change)?> upgrade)
+        {
+            var projectDir = context.ProjectFullPath.GetFullDirectory().ToOSPath();
+            foreach (var file in Directory.EnumerateFiles(projectDir, searchPattern, SearchOption.AllDirectories))
+            {
+                var relative = Path.GetRelativePath(projectDir, file).Replace('\\', '/');
+                if (IsBuildOutputOrBackup(relative))
+                    continue;
+
+                try
+                {
+                    var bytes = File.ReadAllBytes(file);
+                    var hasBom = bytes is [0xEF, 0xBB, 0xBF, ..];
+                    var encoding = new UTF8Encoding(hasBom);
+                    var text = encoding.GetString(bytes, hasBom ? 3 : 0, bytes.Length - (hasBom ? 3 : 0));
+                    if (upgrade(text) is not { } upgraded)
+                        continue;
+
+                    context.WriteFile(file, upgraded.Text, encoding, $"[{relative}]: {upgraded.Change}");
+                }
+                catch (Exception e)
+                {
+                    context.UnitFailed(file, e);
+                }
+            }
+        }
 
         // The files under bin/ and obj/, and the copies of an upgrade backup, which is in the project folder when the solution is
         internal static bool IsBuildOutputOrBackup(string relativePath)

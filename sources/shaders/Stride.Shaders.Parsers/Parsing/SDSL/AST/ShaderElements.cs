@@ -153,15 +153,56 @@ public static class ShaderVariableInformationExtensions
     }
 }
 
-public partial class TypeDef(TypeName type, Identifier name, TextLocation info) : ShaderElement(info)
+/// <summary>
+/// A typedef in a shader: each name stands for its type, only in the shader that declares it. The compiled shader keeps nothing of it.
+/// </summary>
+public partial class TypeDef(TextLocation info) : ShaderElement(info)
 {
-    public Identifier Name { get; set; } = name;
-    public TypeName TypeName { get; set; } = type;
+    /// <summary>
+    /// The names, each with its type: the type written after <c>typedef</c>, with the array sizes written after the name.
+    /// </summary>
+    public List<(Identifier Name, TypeName Type)> Names { get; set; } = [];
 
-    public override string ToString()
+    /// <summary>
+    /// Reports a name that is already a type (SDSL0325) and a type that is a shader (SDSL0324). Returns false when it reports one.
+    /// </summary>
+    public bool Check(SymbolTable table, ShaderClass shaderClass)
     {
-        return $"typedef {TypeName} {Name}";
+        var valid = true;
+        foreach (var (name, type) in Names)
+        {
+            // A struct of this shader declared after the typedef isn't in the table yet
+            if (shaderClass.Elements.OfType<ShaderStruct>().Any(x => x.TypeName.Name == name.Name)
+                || table.ShaderLoader.Exists(name.Name)
+                || new TypeName(name.Name, name.Info).TryResolveType(table, table.Context, out _))
+            {
+                table.AddError(new(name.Info, string.Format(SDSLErrorMessages.SDSL0325, name.Name)));
+                valid = false;
+            }
+
+            if (!table.DeclaredTypes.ContainsKey(type.Name) && table.ShaderLoader.Exists(type.Name))
+            {
+                table.AddError(new(type.Info, string.Format(SDSLErrorMessages.SDSL0324, $"A typedef of shader {type.Name}",
+                    "A typedef names a value, struct, array or resource type: write the shader name where it is used.")));
+                valid = false;
+            }
+        }
+        return valid;
     }
+
+    /// <summary>
+    /// Resolves the type of each name, and adds the name to the types of the table.
+    /// </summary>
+    public override void ProcessSymbol(SymbolTable table, SpirvContext context)
+    {
+        foreach (var (name, type) in Names)
+        {
+            type.ProcessSymbol(table);
+            table.DeclaredTypes[name.Name] = type.Type!;
+        }
+    }
+
+    public override string ToString() => $"typedef {string.Join(", ", Names.Select(x => $"{x.Type} {x.Name}"))}";
 }
 
 public abstract class ShaderBuffer : ShaderElement
@@ -282,8 +323,9 @@ public sealed partial class CBuffer(string name, TextLocation info) : ShaderBuff
                             {
                                 if (anyAttribute.Parameters[0] is StringLiteral linkLiteral)
                                 {
-                                    // Try to resolve generic parameter when encoded as string (deprecated)
-                                    if (table.TryResolveSymbol(linkLiteral.Value, out var linkLiteralSymbol))
+                                    // A generic parameter in quotes (deprecated) is its value; any other string is the key itself,
+                                    // even when a member of the shader has that name (often the member the attribute is on)
+                                    if (table.TryResolveSymbol(linkLiteral.Value, out var linkLiteralSymbol) && linkLiteralSymbol.Id.Kind == SymbolKind.ConstantGeneric)
                                     {
                                         linkLiteralSymbol = ShaderDefinition.ImportSymbol(table, context, linkLiteralSymbol);
                                         // TODO: make it a warning only?
@@ -297,12 +339,15 @@ public sealed partial class CBuffer(string name, TextLocation info) : ShaderBuff
                                 }
                                 else if (anyAttribute.Parameters[0] is Identifier identifier)
                                 {
-                                    if (!table.TryResolveSymbol(identifier.Name, out var linkSymbol))
+                                    if (table.TryResolveSymbol(identifier.Name, out var linkSymbol) && linkSymbol.Id.Kind == SymbolKind.ConstantGeneric)
                                     {
-                                        throw new InvalidOperationException();
+                                        linkSymbol = ShaderDefinition.ImportSymbol(table, context, linkSymbol);
+                                        result.LinkId = linkSymbol.IdRef;
                                     }
-                                    linkSymbol = ShaderDefinition.ImportSymbol(table, context, linkSymbol);
-                                    result.LinkId = linkSymbol.IdRef;
+                                    else
+                                    {
+                                        table.AddError(new(identifier.Info, string.Format(SDSLErrorMessages.SDSL0317, identifier.Name)));
+                                    }
                                 }
                                 else
                                 {
@@ -321,6 +366,14 @@ public sealed partial class CBuffer(string name, TextLocation info) : ShaderBuff
         return result;
     }
 
+    // Textures, samplers and buffers, alone or in an array
+    private static bool IsResource(SymbolType? type) => type switch
+    {
+        ArrayType array => IsResource(array.BaseType),
+        TextureType or SamplerType or BufferType or StructuredBufferType or ByteAddressBufferType => true,
+        _ => false,
+    };
+
     public override void ProcessSymbol(SymbolTable table, SpirvContext context)
     {
         base.ProcessSymbol(table, context);
@@ -330,6 +383,8 @@ public sealed partial class CBuffer(string name, TextLocation info) : ShaderBuff
             cbMember.Type = cbMember.TypeName.Type;
             if (ShaderMember.FindIntegerMatrix(cbMember.Type) is { } integerMatrix)
                 table.AddError(new(cbMember.TypeName.Info, string.Format(SDSLErrorMessages.SDSL0195, cbMember.Name, integerMatrix, new VectorType(integerMatrix.BaseType, integerMatrix.Rows))));
+            if (IsResource(cbMember.Type))
+                table.AddError(new(cbMember.TypeName.Info, string.Format(SDSLErrorMessages.SDSL0316, cbMember.Name, cbMember.TypeName.Info.Text, LogicalGroup != null ? $"{Name}.{LogicalGroup}" : Name)));
         }
 
         var pointerType = new PointerType(Type!, Specification.StorageClass.Uniform);
@@ -417,7 +472,7 @@ public sealed partial class RGroup(string name, TextLocation info) : ShaderBuffe
                 TextureType => (Specification.StorageClass.UniformConstant, SymbolKind.Variable),
                 SamplerType => (Specification.StorageClass.UniformConstant, SymbolKind.SamplerState),
                 BufferType => (Specification.StorageClass.UniformConstant, SymbolKind.TBuffer),
-                StructuredBufferType or ByteAddressBufferType => (Specification.StorageClass.StorageBuffer, SymbolKind.Variable),
+                StructuredBufferType or ByteAddressBufferType or AppendStructuredBufferType or ConsumeStructuredBufferType => (Specification.StorageClass.StorageBuffer, SymbolKind.Variable),
                 _ => throw new NotImplementedException(),
             };
 

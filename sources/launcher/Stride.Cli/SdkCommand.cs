@@ -31,16 +31,18 @@ internal static class SdkCommand
         });
 
         // available: print the Stride versions offered by the package sources (one per line, newest first).
+        var localBuilds = new Option<bool>("--local-builds") { Description = "Include the local builds of every Stride checkout of this machine (X.Y.Z-devN), which are otherwise listed only with the tag of their checkout (--tag dev8)." };
         var availableCommand = new Command("available", "List Stride versions available from the package sources.");
         availableCommand.Options.Add(prerelease);
         availableCommand.Options.Add(nightly);
+        availableCommand.Options.Add(localBuilds);
         availableCommand.Options.Add(tag);
         availableCommand.SetAction(async (parseResult, cancellationToken) =>
         {
             // Listing only: the NuGet.config is left as is
             if (parseResult.GetValue(nightly))
                 manager.AddNightlyFeed(save: false);
-            var versions = await manager.GetAvailable(parseResult.GetValue(prerelease), parseResult.GetValue(nightly), parseResult.GetValue(tag), cancellationToken);
+            var versions = await manager.GetAvailable(parseResult.GetValue(prerelease), parseResult.GetValue(nightly), parseResult.GetValue(localBuilds), parseResult.GetValue(tag), cancellationToken);
             if (versions.Count == 0)
             {
                 Console.Error.WriteLine("No Stride version is available from the package sources.");
@@ -58,13 +60,25 @@ internal static class SdkCommand
             Arity = ArgumentArity.ZeroOrOne,
             Description = "Version or major.minor line to install. If omitted, installs the version the current directory's project needs, else the newest stable version.",
         };
+        var run = new Option<long?>("--run") { Description = "Install the packages a GitHub Actions run built (its stride-packages-<version> artifact), to test them before they are published. Needs a GitHub token: gh's login, or GH_TOKEN." };
+        var repository = new Option<string>("--repo") { Description = "The GitHub repository of the run (owner/name).", DefaultValueFactory = _ => RunPackages.DefaultRepository };
         var installCommand = new Command("install", "Install a Stride version (additive; never removes an existing one).");
         installCommand.Arguments.Add(installVersion);
         installCommand.Options.Add(prerelease);
         installCommand.Options.Add(nightly);
         installCommand.Options.Add(tag);
+        installCommand.Options.Add(run);
+        installCommand.Options.Add(repository);
+        installCommand.Validators.Add(result =>
+        {
+            if (result.GetValue(run) is not null && result.GetValue(installVersion) is not null)
+                result.AddError("--run installs the version of the run's packages: give no version.");
+        });
         installCommand.SetAction(async (parseResult, cancellationToken) =>
         {
+            if (parseResult.GetValue(run) is { } runId)
+                return await InstallRun(manager, parseResult.GetValue(repository)!, runId, cancellationToken);
+
             var spec = parseResult.GetValue(installVersion);
             // Before the project's restore below, which might need it
             if (parseResult.GetValue(nightly) && !AddNightlyFeed(manager))
@@ -170,6 +184,47 @@ internal static class SdkCommand
         sdk.Subcommands.Add(uninstallCommand);
         sdk.Subcommands.Add(updateCommand);
         return sdk;
+    }
+
+    // Installs the packages of a run from a download folder that is deleted afterwards: the packages stay in the NuGet cache,
+    // where 'stride sdk uninstall' removes them.
+    private static async Task<int> InstallRun(StrideVersionManager manager, string repository, long runId, CancellationToken cancellationToken)
+    {
+        var folder = Path.Combine(Path.GetTempPath(), $"stride-run-{runId}");
+        InstallProgressConsole? progress = null;
+        try
+        {
+            var artifact = await RunPackages.Find(repository, runId, cancellationToken);
+            // Before the download
+            manager.EnsureNotInstalled(artifact.Version);
+            await RunPackages.Download(artifact, folder, cancellationToken);
+            progress = new InstallProgressConsole();
+            var (installed, ownVersionPackages) = await manager.InstallFrom(folder, artifact.Version, progress, cancellationToken);
+            progress.Dispose();
+            Console.WriteLine(ownVersionPackages.Count == 0
+                ? $"Installed Stride {installed.Version} from run {runId}."
+                : $"Installed Stride {installed.Version} from run {runId}, with packages of their own version that aren't published yet: {string.Join(", ", ownVersionPackages.Select(name => $"{name.Id} {name.Version}"))}.");
+            Console.WriteLine($"When the tests are done, run 'stride sdk uninstall {installed.Version}' before installing the published packages: while these packages are installed, they are used in place of the published ones.");
+            return 0;
+        }
+        catch (Exception exception)
+        {
+            progress?.Dispose();
+            Console.Error.WriteLine(exception.Message);
+            return 1;
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(folder))
+                    Directory.Delete(folder, recursive: true);
+            }
+            catch (IOException)
+            {
+                // Left in the temporary folder
+            }
+        }
     }
 
     // Adds the nightly feed to the user's NuGet.config when it isn't there yet, as the launcher's "Show nightly builds"

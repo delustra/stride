@@ -20,6 +20,7 @@
     <ProjectReference Include="..\..\plugins\UI\Stride.UI.Assets\Stride.UI.Assets.csproj" />
     <!-- The particle types of the asset upgrade fixtures -->
     <ProjectReference Include="..\..\plugins\Particles\Stride.Particles\Stride.Particles.csproj" />
+    <ProjectReference Include="..\..\plugins\VirtualReality\Stride.VirtualReality\Stride.VirtualReality.csproj" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" PrivateAssets="all" />
     <!-- The project upgrade tests load project files: MSBuild itself comes from the locator -->
     <PackageReference Include="Microsoft.Build" ExcludeAssets="runtime" PrivateAssets="all" />
@@ -39,8 +40,14 @@
     <Compile Include="TestPluginPackageUpgrade.cs" />
     <Compile Include="TestUpgraderGates.cs" />
     <Compile Include="TestUpgradeSteps.cs" />
+    <Compile Include="TestDiagnosticPages.cs" />
+    <Compile Include="TestUpgradeBuildGuard.cs" />
+    <Compile Include="TestDowngradeProjectReferences.cs" />
     <Compile Include="TestEffectShaderKeywordUpgrade.cs" />
+    <Compile Include="TestResourcesInCBuffersUpgrade.cs" />
+    <Compile Include="TestSamplerTypesUpgrade.cs" />
     <Compile Include="TestAudioProjectUpgrade.cs" />
+    <Compile Include="TestVirtualRealityProjectUpgrade.cs" />
     <Compile Include="TestMacOSProjectUpgrade.cs" />
     <Compile Include="TestTargetFrameworkUpgrade.cs" />
     <Compile Include="TestAndroidProjectUpgrade.cs" />
@@ -68,6 +75,7 @@
     <Compile Include="AssetImportTests.cs" />
     <Compile Include="TestModelImport.cs" />
     <Compile Include="TestModelMaterialSlots.cs" />
+    <Compile Include="TestMeshParameterComparison.cs" />
     <Compile Include="TestModelBones.cs" />
     <Compile Include="TestHumanoidAutoMap.cs" />
     <Compile Include="TestHumanoidRetarget.cs" />
@@ -80,15 +88,16 @@
     <Compile Include="TestModelAssetMorphTargetNames.cs" />
     <Compile Include="TestDependencyResolver.cs" />
     <Compile Include="TestEffectLogStore.cs" />
+    <Compile Include="TestParameterKeyDictionaryYaml.cs" />
     <Compile Include="TestShaderSourceFileProvider.cs" />
     <Compile Include="TestSkyboxAssetCompiler.cs" />
     <Compile Include="TestPrefabAsset.cs" />
     <Compile Include="TestGraphicsCompositorUpgrader.cs" />
+    <Compile Include="TestNodeNameUpgraders.cs" />
     <Compile Include="TestAssetUpgrade.cs" />
     <Compile Include="TestSystemFontProvider.cs" />
     <Compile Include="TestSpriteFontBitmaps.cs" />
     <Compile Include="TestSignedDistanceFieldFont.cs" />
-    <Compile Include="TestVisualScriptCompiler.cs" />
     <Compile Include="TexturePackerTests.cs" />
   </ItemGroup>
   <ItemGroup>

@@ -27,9 +27,9 @@ public static class TestTemplatePackage
     public static readonly Guid LibraryId = new("7B79F1B7-3A55-4C84-AED9-3F4F3EE4B6E5");
 
     /// <summary>
-    /// The id of the plugin template (samples/Plugin/Plugin/Plugin.sdtpl).
+    /// The id of the plugin template (samples/Plugin/PluginExample/PluginExample.sdtpl).
     /// </summary>
-    public static readonly Guid PluginId = new("2D5E7F1A-8C3B-4E6A-9F0D-1B2C3D4E5F60");
+    public static readonly Guid PluginExampleId = new("2B7C0A5E-8593-4ECC-8F04-13673C443B23");
 
     public static readonly Guid AssetId = new("9A8B7C6D-5E4F-4A3B-9C2D-1E0F9A8B7C6D");
 
@@ -99,7 +99,7 @@ public static class TestTemplatePackage
 
     public static TemplateDescription Library => Template(LibraryId);
 
-    public static TemplateDescription Plugin => Template(PluginId);
+    public static TemplateDescription Plugin => Template(PluginExampleId);
 
     public static TemplateAssetFactoryDescription AssetFactory => (TemplateAssetFactoryDescription)Template(AssetFactoryId);
 
@@ -128,6 +128,8 @@ public static class TestTemplatePackage
             DefaultOutputName = GameDefaultOutputName,
             Description = "A game for the tests",
             FullPath = new UFile(Path.Combine(directory, "TestGame" + TemplateDescription.FileExtension)),
+            TemplateType = TemplateType.Sample,
+            TemplateOffer = TemplateOffer.NewSolution,
         });
         package.Templates.Add(new TemplateDescription
         {
@@ -138,16 +140,18 @@ public static class TestTemplatePackage
             DefaultOutputName = "MyTestLibrary",
             Description = "A code library for the tests",
             FullPath = new UFile(Path.Combine(directory, "TestLibrary" + TemplateDescription.FileExtension)),
+            TemplateOffer = TemplateOffer.ExistingSolution,
         });
         package.Templates.Add(new TemplateDescription
         {
-            Id = PluginId,
+            Id = PluginExampleId,
             Name = PluginName,
             Scope = TemplateScope.Session,
             Order = 30,
             DefaultOutputName = "MyTestPlugin",
             Description = "A plugin for the tests",
             FullPath = new UFile(Path.Combine(directory, "TestPlugin" + TemplateDescription.FileExtension)),
+            TemplateOffer = TemplateOffer.NewSolution | TemplateOffer.ExistingSolution,
         });
         package.Templates.Add(new TemplateDescription
         {

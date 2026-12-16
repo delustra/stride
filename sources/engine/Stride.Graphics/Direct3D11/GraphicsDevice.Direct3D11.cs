@@ -368,6 +368,16 @@ namespace Stride.Graphics
                 HResult result = d3d11.CreateDevice(adapter, D3DDriverType.Unknown, Software: 0, (uint) creationFlags,
                                                     in featureLevel, FeatureLevels: 1, D3D11.SdkVersion,
                                                     ref device, ref usedFeatureLevel, ref deviceContext);
+
+                // Without Windows' "Graphics Tools" feature there is no debug layer: go on without it, as the other APIs do
+                if (result.Value == ErrorSdkComponentMissing && creationFlags.HasFlag(CreateDeviceFlag.Debug))
+                {
+                    Log.Warning("[D3D11] The debug layer is not installed (Windows optional feature \"Graphics Tools\"): creating the device without it");
+                    creationFlags &= ~CreateDeviceFlag.Debug;
+                    IsDebugMode = false;
+                    index--;
+                    continue;
+                }
                 if (result.IsFailure)
                 {
                     if (index == graphicsProfiles.Length - 1)
@@ -412,8 +422,13 @@ namespace Stride.Graphics
                     nativeInfoQueue = infoQueue;
 
                     infoQueue.SetMessageCountLimit(1000);
-                    infoQueue.SetBreakOnSeverity(MessageSeverity.Corruption, true);
-                    infoQueue.SetBreakOnSeverity(MessageSeverity.Error, true);
+
+                    // Break only under a native debugger, which resumes the debug layer after the break. Without one
+                    // (a managed-only debugger included), the break is an exception that leaves the debug layer's lock
+                    // held, and its next call on any thread waits forever. The errors reach the log either way.
+                    bool breakOnErrors = Win32.IsDebuggerPresent();
+                    infoQueue.SetBreakOnSeverity(MessageSeverity.Corruption, breakOnErrors);
+                    infoQueue.SetBreakOnSeverity(MessageSeverity.Error, breakOnErrors);
                     infoQueue.SetBreakOnSeverity(MessageSeverity.Warning, false);
 
                     // Suppress known harmless warnings:
@@ -539,8 +554,7 @@ namespace Stride.Graphics
         /// <param name="message">The message received from the InfoQueue.</param>
         private void OnDeviceInfoQueueMessage(ref readonly Message message)
         {
-            var descriptionSpan = new ReadOnlySpan<byte>(message.PDescription, (int) message.DescriptionByteLength);
-            var description = descriptionSpan.GetString();
+            var description = StringMarshal.GetString(message.PDescription);
 
             // D3D11 has no synchronous-callback API. CPU-side validation is synchronous with the
             // API call, so draining at every BeginProfile/EndProfile gives accurate leaf
@@ -741,10 +755,13 @@ namespace Stride.Graphics
             nativeDeviceContext->ClearState();
             nativeDeviceContext->Flush();
 
+            // The immediate context holds a reference on the device: the device is not freed while it lives
+            SafeRelease(ref nativeDeviceContext);
+
             if (IsDebugMode)
             {
-                // Display D3D11 ref counting info. ClearState and Flush drop the context's own references
-                // to the resources it had bound, so what this reports is what actually leaked.
+                // Display D3D11 ref counting info. ClearState dropped the context's references to the resources
+                // it had bound, so an object reported with references left, other than the device itself, leaked.
                 HResult result = nativeDevice->QueryInterface(out ComPtr<ID3D11Debug> debugDevice);
 
                 if (result.IsSuccess && debugDevice.IsNotNull())

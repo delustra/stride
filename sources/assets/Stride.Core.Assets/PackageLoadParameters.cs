@@ -31,7 +31,8 @@ public sealed class PackageLoadParameters
     /// <returns>True if it should trigger an upgrade, false otherwise.</returns>
     public static bool ShouldUpgrade(PackageUpgradeRequestedAnswer answer)
     {
-        return answer == PackageUpgradeRequestedAnswer.Upgrade || answer == PackageUpgradeRequestedAnswer.UpgradeAll;
+        return answer is PackageUpgradeRequestedAnswer.Upgrade or PackageUpgradeRequestedAnswer.UpgradeAll
+            or PackageUpgradeRequestedAnswer.UpgradeFromReferences or PackageUpgradeRequestedAnswer.UpgradeAllFromReferences;
     }
 
     /// <summary>
@@ -172,6 +173,13 @@ public sealed class PackageLoadParameters
     public Func<IReadOnlyList<ProjectUpgradeReport>, PackageUpgradeFailedAnswer>? PackageUpgradeFailed { get; set; }
 
     /// <summary>
+    /// Occurs before the upgrade changes anything, when the code steps of some projects can't run: no feed, nor the NuGet packages
+    /// of this computer, has a build of their packages that their code binds with, or they can't be restored. With each project
+    /// and why. Without it, their upgrade stops.
+    /// </summary>
+    public Func<IReadOnlyList<(UFile Project, UpgradeStop Reason)>, CodeStepsUnavailableAnswer>? CodeStepsUnavailable { get; set; }
+
+    /// <summary>
     /// Occurs when an upgrade of a package is pending, and its project records an earlier upgrade that was kept unfinished (see
     /// <see cref="PackageUpgrader.UnfinishedMetadata"/>), with the steps it left (only their ID when the upgrader no longer declares
     /// them), and the backup folder that <see cref="UnfinishedUpgradeAnswer.Revert"/> puts the files back from, or <c>null</c>.
@@ -184,6 +192,15 @@ public sealed class PackageLoadParameters
     /// <see cref="UnfinishedUpgradeFound"/>, also in projects without an upgrade pending.
     /// </summary>
     public bool RetryUnfinishedUpgrades { get; set; }
+
+    /// <summary>
+    /// By the name of an upgrader (<see cref="PackageUpgraderAttribute.Name"/>), the version its upgrade of a project starts from
+    /// when the project's references are above it (raised by hand, a NuGet update), over the version its upgrade record names (see
+    /// <see cref="PackageUpgrader.UpgradeRecordItem"/>): e.g. a Stride 4.4 project, which has no record, updated to 4.5 packages.
+    /// At or above the references, the steps up to them count as done by hand. An upgrader without an entry starts from its
+    /// record, or from the references without a record.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? UpgradeFromVersions { get; set; }
 
     /// <summary>
     /// Whether a project whose upgrade completed records the version the upgrade moved it to (see <see cref="PackageUpgrader.UpgradeRecordItem"/>).

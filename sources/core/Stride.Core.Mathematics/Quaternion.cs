@@ -1117,10 +1117,7 @@ public struct Quaternion : IEquatable<Quaternion>, ISpanFormattable
             opposite = MathF.Sin(amount * acos) * invSin * MathF.Sign(dot);
         }
 
-        result.X = (inverse * start.X) + (opposite * end.X);
-        result.Y = (inverse * start.Y) + (opposite * end.Y);
-        result.Z = (inverse * start.Z) + (opposite * end.Z);
-        result.W = (inverse * start.W) + (opposite * end.W);
+        result = inverse * start + opposite * end;
     }
 
     /// <summary>
@@ -1150,12 +1147,7 @@ public struct Quaternion : IEquatable<Quaternion>, ISpanFormattable
             opposite = Sin(amount * acos) * invSin * Sign(dot);
         }
 
-        Quaternion result;
-        result.X = (inverse * start.X) + (opposite * end.X);
-        result.Y = (inverse * start.Y) + (opposite * end.Y);
-        result.Z = (inverse * start.Z) + (opposite * end.Z);
-        result.W = (inverse * start.W) + (opposite * end.W);
-        return result;
+        return inverse * start + opposite * end;
     }
 
     /// <summary>
@@ -1182,9 +1174,34 @@ public struct Quaternion : IEquatable<Quaternion>, ISpanFormattable
     /// <param name="result">When the method completes, contains the spherical quadrangle interpolation of the quaternions.</param>
     public static void Squad(ref readonly Quaternion value1, ref readonly Quaternion value2, ref readonly Quaternion value3, ref readonly Quaternion value4, float amount, out Quaternion result)
     {
-        Slerp(in value1, in value4, amount, out var start);
-        Slerp(in value2, in value3, amount, out var end);
-        Slerp(ref start, ref end, 2.0f * amount * (1.0f - amount), out result);
+        // The control points can be more than 180 degrees apart, so the blends must follow the arc as given:
+        // Slerp would take the shortest path. SquadSetup already aligns the keys for the shortest path.
+        SlerpAlongArc(in value1, in value4, amount, out var start);
+        SlerpAlongArc(in value2, in value3, amount, out var end);
+        SlerpAlongArc(in start, in end, 2.0f * amount * (1.0f - amount), out result);
+    }
+
+    private static void SlerpAlongArc(ref readonly Quaternion start, ref readonly Quaternion end, float amount, out Quaternion result)
+    {
+        float inverse;
+        float opposite;
+        float dot = Dot(start, end);
+
+        if (MathF.Abs(dot) > 1.0f - MathUtil.ZeroTolerance)
+        {
+            inverse = 1.0f - amount;
+            opposite = amount;
+        }
+        else
+        {
+            float acos = MathF.Acos(dot);
+            float invSin = 1.0f / MathF.Sin(acos);
+
+            inverse = MathF.Sin((1.0f - amount) * acos) * invSin;
+            opposite = MathF.Sin(amount * acos) * invSin;
+        }
+
+        result = inverse * start + opposite * end;
     }
 
     /// <summary>
@@ -1210,6 +1227,11 @@ public struct Quaternion : IEquatable<Quaternion>, ISpanFormattable
     /// <param name="value3">Third source quaternion.</param>
     /// <param name="value4">Fourth source quaternion.</param>
     /// <returns>An array of three quaternions that represent control points for spherical quadrangle interpolation.</returns>
+    /// <remarks>
+    /// To interpolate from <paramref name="value2"/> to <paramref name="value3"/>, pass <paramref name="value2"/> and the three results
+    /// to <see cref="Squad(Quaternion, Quaternion, Quaternion, Quaternion, float)"/>. The last result is <paramref name="value3"/>,
+    /// negated when needed so that the interpolation takes the shortest path.
+    /// </remarks>
     public static Quaternion[] SquadSetup(Quaternion value1, Quaternion value2, Quaternion value3, Quaternion value4)
     {
         Quaternion q0 = (value1 + value2).LengthSquared() < (value1 - value2).LengthSquared() ? -value1 : value1;
@@ -1217,12 +1239,14 @@ public struct Quaternion : IEquatable<Quaternion>, ISpanFormattable
         Quaternion q3 = (value3 + value4).LengthSquared() < (value3 - value4).LengthSquared() ? -value4 : value4;
         Quaternion q1 = value2;
 
-        Exponential(ref q1, out var q1Exp);
-        Exponential(ref q2, out var q2Exp);
+        Invert(ref q1, out var q1Inv);
+        Invert(ref q2, out var q2Inv);
 
+        // a = q1 exp(-(log(q1^-1 q2) + log(q1^-1 q0)) / 4) in Hamilton order. Our left * right is right ⊗ left,
+        // so this computes the mirrored form exp(-(log(q2 q1^-1) + log(q0 q1^-1)) / 4) q1, which is the same quaternion.
         Quaternion[] results = new Quaternion[3];
-        results[0] = q1 * Exponential(-0.25f * (Logarithm(q1Exp * q2) + Logarithm(q1Exp * q0)));
-        results[1] = q2 * Exponential(-0.25f * (Logarithm(q2Exp * q3) + Logarithm(q2Exp * q1)));
+        results[0] = q1 * Exponential(-0.25f * (Logarithm(q1Inv * q2) + Logarithm(q1Inv * q0)));
+        results[1] = q2 * Exponential(-0.25f * (Logarithm(q2Inv * q3) + Logarithm(q2Inv * q1)));
         results[2] = q2;
 
         return results;

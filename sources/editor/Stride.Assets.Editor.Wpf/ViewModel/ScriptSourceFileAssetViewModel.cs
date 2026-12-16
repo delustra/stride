@@ -37,6 +37,8 @@ namespace Stride.Assets.Presentation.ViewModel
         private bool textReloading;
         private bool existsOnDisk;
         private bool hasExternalChanges;
+        // The text that the last save wrote to the file
+        private string savedText;
         private CancellationTokenSource cancellationToken = new CancellationTokenSource();
 
         public ScriptSourceFileAssetViewModel(AssetViewModelConstructionParameters parameters) : base(parameters)
@@ -131,25 +133,28 @@ namespace Stride.Assets.Presentation.ViewModel
             }
         }
 
-        protected override async Task UpdateAssetFromSource(Logger logger)
+        protected override async Task<Action> PrepareUpdateFromSource(Logger logger)
         {
             await DocumentId;
 
             var document = workspace.GetDocument(DocumentId?.Result);
             if (document == null)
-                return;
+                return null;
 
             object reloadState = null;
-            if (AllowReload(document, ref reloadState))
+            if (!AllowReload(document, ref reloadState))
+                return null;
+
+            // The loader the workspace would take, read here: the workspace gets the text in the change
+            var file = await new FileTextLoader(document.FilePath, null).LoadTextAndVersionAsync(new LoadTextOptions(SourceHashAlgorithm.Sha256), CancellationToken.None);
+
+            return () =>
             {
                 // Reset file
-                workspace.UpdateDocument(DocumentId.Result, new FileTextLoader(document.FilePath, null));
-
-                // Get updated document
-                document = workspace.GetDocument(DocumentId.Result);
+                workspace.UpdateDocument(DocumentId.Result, TextLoader.From(file));
 
                 // Set new text
-                TextDocument.Text = (await document.GetTextAsync()).ToString();
+                TextDocument.Text = file.Text.ToString();
 
                 // Update dirty state
                 hasExternalChanges = false;
@@ -157,7 +162,13 @@ namespace Stride.Assets.Presentation.ViewModel
 
                 // Tris will trigger UpdateDirtiness
                 TextDocument.UndoStack.MarkAsOriginalFile();
-            }
+            };
+        }
+
+        private async Task ReloadFromSource()
+        {
+            var update = await PrepareUpdateFromSource(new LoggerResult());
+            update?.Invoke();
         }
 
         protected override void UpdateDirtiness(bool value)
@@ -302,7 +313,7 @@ namespace Stride.Assets.Presentation.ViewModel
                         if (diskContent != Asset.Text)
                         {
                             // Prompt for reload from source file
-                            Dispatcher.Invoke(() => UpdateAssetFromSource(new LoggerResult()));
+                            Dispatcher.Invoke(ReloadFromSource);
                         }
                     }
                     catch (Exception)
@@ -343,6 +354,22 @@ namespace Stride.Assets.Presentation.ViewModel
             // Don't reload removed files
             if (!File.Exists(FullPath))
                 return false;
+
+            // The session writes the file before it marks the script saved: its own write is not a change of another program
+            if (TryReadFile() is { } fileText)
+            {
+                string editorText;
+                lock (mirroredText)
+                    editorText = mirroredText.ToString();
+
+                // The reload changes no text, and marks the script saved
+                if (fileText == editorText)
+                    return true;
+
+                // The file holds what the last save wrote, and the editor has edits made since
+                if (fileText == savedText)
+                    return false;
+            }
 
             var reloadState = state as ReloadState;
             if (reloadState == null)
@@ -397,6 +424,20 @@ namespace Stride.Assets.Presentation.ViewModel
             }
 
             return reloadAllowed;
+        }
+
+        private string TryReadFile()
+        {
+            try
+            {
+                using var stream = new FileStream(FullPath.ToOSPath(), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var reader = new StreamReader(stream);
+                return reader.ReadToEnd();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
         }
 
         // The text was updated
@@ -495,8 +536,10 @@ namespace Stride.Assets.Presentation.ViewModel
             {
                 await asset.Session.Dispatcher.InvokeTask(async () =>
                 {
-                    fileAccessor.Set(Get());
+                    var text = Get();
+                    fileAccessor.Set(text);
                     await fileAccessor.Save(stream);
+                    asset.savedText = text;
                 });
             }
 

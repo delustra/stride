@@ -3,8 +3,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using Stride.Core.Assets.Templates;
 using Stride.Core.Yaml.Serialization;
 
 namespace Stride.Assets.Templates;
@@ -25,11 +27,15 @@ internal sealed class SdtplMetadata
     public string? Description { get; set; }
     public string? FullDescription { get; set; }
     public string? Group { get; set; }
+    /// <summary>The order of the template in the lists (lower first); 0 when omitted.</summary>
+    public int Order { get; set; }
     public string? DefaultOutputName { get; set; }
     public string? Icon { get; set; }
     public List<string> Screenshots { get; } = new();
     /// <summary>Raw scope literal from the .sdtpl (e.g. "Session", "Package"); null = omitted.</summary>
     public string? Scope { get; set; }
+    /// <summary>Optional parameter specifying where the template is offered (e.g. while creating a new solution or adding to an existing).</summary>
+    public TemplateOffer? Offer { get; set; }
 
     /// <summary>
     /// Per-template opt-in to optional preprocessor-emitted parameters. Values are case-
@@ -103,11 +109,19 @@ internal sealed class SdtplMetadata
                 case "Description":       meta.Description = ScalarOrNull(entry.Value); break;
                 case "FullDescription":   meta.FullDescription = ScalarOrNull(entry.Value); break;
                 case "Group":             meta.Group = ScalarOrNull(entry.Value); break;
+                case "Order":
+                    if (int.TryParse(ScalarOrNull(entry.Value), NumberStyles.Integer, CultureInfo.InvariantCulture, out var order))
+                        meta.Order = order;
+                    break;
                 case "DefaultOutputName": meta.DefaultOutputName = ScalarOrNull(entry.Value); break;
                 case "Icon":              meta.Icon = ScalarOrNull(entry.Value); break;
                 case "Screenshots":       AppendScalars(entry.Value, meta.Screenshots); break;
                 case "Parameters":        AppendScalars(entry.Value, meta.Parameters); break;
                 case "Scope":             meta.Scope = ScalarOrNull(entry.Value); break;
+                case "Offer":
+                    if (Enum.TryParse<TemplateOffer>(ScalarOrNull(entry.Value), out var offer))
+                        meta.Offer = offer;
+                    break;
             }
         }
         return meta;
@@ -125,12 +139,5 @@ internal sealed class SdtplMetadata
             if (item is YamlScalarNode s && s.Value is not null)
                 sink.Add(s.Value);
         }
-    }
-
-    public enum TemplateType
-    {
-        Sample,
-        Standard,
-        AssetPack
     }
 }

@@ -42,12 +42,22 @@ public static class VSProjectHelper
         buildGate.Wait();
         try
         {
+            UseOwnBuildNodes();
             return mainBuildManager.Build(parameters, request);
         }
         finally
         {
             buildGate.Release();
         }
+    }
+
+    /// <summary>
+    /// Gives the MSBuild nodes of this process a handshake salt of its own: its builds reuse only the idle nodes it started, not those of other builds.
+    /// </summary>
+    /// <remarks>MSBuild reads the salt from the environment, so the processes this process starts inherit it.</remarks>
+    public static void UseOwnBuildNodes()
+    {
+        Environment.SetEnvironmentVariable("MSBUILDNODEHANDSHAKESALT", $"Stride.{Environment.ProcessId}");
     }
 
     /// <summary>Shuts down the idle MSBuild nodes kept for reuse that this process can connect to.</summary>
@@ -151,7 +161,11 @@ public static class VSProjectHelper
         return assemblyPath;
     }
 
-    public static ICancellableAsyncBuild? CompileProjectAssemblyAsync(string fullProjectLocation, ILogger logger, string targets = "Build", string configuration = "Debug", string platform = "AnyCPU", Dictionary<string, string>? extraProperties = null, BuildRequestDataFlags flags = BuildRequestDataFlags.None)
+    /// <summary>
+    /// Starts building a project with the MSBuild of the editor.
+    /// </summary>
+    /// <param name="progress">Receives what the build does, the progress of its asset compilers included, or <c>null</c>.</param>
+    public static ICancellableAsyncBuild? CompileProjectAssemblyAsync(string fullProjectLocation, ILogger logger, string targets = "Build", string configuration = "Debug", string platform = "AnyCPU", Dictionary<string, string>? extraProperties = null, BuildRequestDataFlags flags = BuildRequestDataFlags.None, IProgress<GameBuildProgress>? progress = null)
     {
         ArgumentNullException.ThrowIfNull(fullProjectLocation);
         ArgumentNullException.ThrowIfNull(logger);
@@ -163,7 +177,7 @@ public static class VSProjectHelper
             if (!string.IsNullOrWhiteSpace(assemblyPath))
             {
                 var asyncBuild = new CancellableAsyncBuild(project, assemblyPath);
-                asyncBuild.Build(project, targets, flags, new LoggerRedirect(logger));
+                asyncBuild.Build(project, targets, flags, new LoggerRedirect(logger, progress: progress));
                 return asyncBuild;
             }
         }
@@ -236,8 +250,10 @@ public static class VSProjectHelper
     /// <param name="projectPath">The path of the project to restore.</param>
     /// <param name="tolerateDowngrade">Suppress NU1605 (package downgrade) for this restore — used by the in-place
     /// upgrade flow, where the graph is transiently mixed. Off for normal loads so real downgrades fail.</param>
+    /// <param name="ignoreFailedSources">Make a source that can't be read a warning (NU1801): the restore then takes what the
+    /// NuGet packages of this computer have, and fails with an error per package they lack (NU1101), which names it.</param>
     /// <exception cref="InvalidOperationException">The restore failed; the message holds its errors, which <paramref name="logger"/> also gets.</exception>
-    public static async Task RestoreNugetPackages(ILogger logger, string projectPath, bool tolerateDowngrade = false)
+    public static async Task RestoreNugetPackages(ILogger logger, string projectPath, bool tolerateDowngrade = false, bool ignoreFailedSources = false)
     {
         await Task.Run(() =>
         {
@@ -264,6 +280,8 @@ public static class VSProjectHelper
                 // erroring (an empty WarningsAsErrors doesn't take effect via the MSBuild API, unlike the CLI).
                 if (tolerateDowngrade)
                     globalProperties["NoWarn"] = "NU1605";
+                if (ignoreFailedSources)
+                    globalProperties["RestoreIgnoreFailedSources"] = "true";
                 var request = new BuildRequestData(projectPath, globalProperties, null, ["Restore"], null, BuildRequestDataFlags.None);
 
                 var result = RunBuild(parameters, request);
@@ -361,7 +379,7 @@ public static class VSProjectHelper
                 else
                     RemoveMetadata(element, PackageUpgrader.BackupMetadata);
             }
-            project.Xml.Save();
+            Save(project.Xml);
         }
         finally
         {
@@ -425,7 +443,7 @@ public static class VSProjectHelper
                 return folders;
             foreach (var record in records)
                 record.RemoveMetadata(PackageUpgrader.BackupMetadata);
-            project.Xml.Save();
+            Save(project.Xml);
             return folders;
         }
         finally
@@ -456,6 +474,14 @@ public static class VSProjectHelper
             project.ProjectCollection.Dispose();
         }
     }
+
+    /// <summary>
+    /// The version the upgrader <paramref name="upgraderName"/> records in the evaluated <paramref name="project"/> (see
+    /// <see cref="PackageUpgrader.UpgradeRecordItem"/>), the last record winning, or <c>null</c> when it has none.
+    /// </summary>
+    public static string? GetUpgradeRecordVersion(MicrosoftProject project, string upgraderName)
+        => project.GetItems(PackageUpgrader.UpgradeRecordItem).LastOrDefault(x => string.Equals(x.EvaluatedInclude, upgraderName, StringComparison.OrdinalIgnoreCase))?.GetMetadataValue("Version") is { Length: > 0 } version
+            ? version : null;
 
     // The full paths of the backup folders the records of the project name, the last record of an upgrader winning
     private static IReadOnlyList<string> GetUpgradeBackups(MicrosoftProject project)
@@ -511,7 +537,7 @@ public static class VSProjectHelper
                 else
                     SetMetadata(FindUpdateItem(project.Xml, record.EvaluatedInclude) ?? AddUpdateItem(project.Xml, PackageUpgrader.UpgradeRecordItem, record.EvaluatedInclude), PackageUpgrader.UnfinishedMetadata, "");
             }
-            project.Xml.Save();
+            Save(project.Xml);
             return finished;
         }
         finally
@@ -597,38 +623,129 @@ public static class VSProjectHelper
             }
         }
 
-        var project = Open(new Microsoft.Build.Evaluation.ProjectCollection(globalProperties));
-
-        // Support for cross-targeting (TargetFrameworks and RuntimeIdentifiers)
-        // Reload project with one TargetFramework and/or RuntimeIdentifier, the first unless pick chooses another
-        void TryReloadWithFirstValue(string valuePropertyName, string valuesPropertyName, Func<string, string?>? pick = null)
-        {
-            if (globalProperties.ContainsKey(valuePropertyName))
-                return;
-
-            var propertyValue = project.GetPropertyValue(valuePropertyName);
-            var propertyValues = project.GetPropertyValue(valuesPropertyName);
-            if (string.IsNullOrWhiteSpace(propertyValue) && !string.IsNullOrWhiteSpace(propertyValues))
-            {
-                project.ProjectCollection.UnloadAllProjects();
-                project.ProjectCollection.Dispose();
-
-                globalProperties.Add(valuePropertyName, pick?.Invoke(propertyValues) ?? propertyValues.Split(';').First().Trim());
-                project = Open(new Microsoft.Build.Evaluation.ProjectCollection(globalProperties));
-            }
-        }
-
-        // With its formatting: the callers that change the project save it, and the file is the user's
-        MicrosoftProject Open(Microsoft.Build.Evaluation.ProjectCollection collection)
-            => new(ProjectRootElement.Open(fullProjectLocation, collection, preserveFormatting: true), null, null, collection);
-
-        // We need to go through them one by one (because a MSBuild Condition might depend on previous step)
-        // A library: the build the editor and the asset compiler load. An executable: the first, whose platform the editor shows.
-        TryReloadWithFirstValue("TargetFramework", "TargetFrameworks", GetProjectTypeFromProject(project) == ProjectType.Library ? GetHostTargetFramework : null);
-        TryReloadWithFirstValue("RuntimeIdentifier", "RuntimeIdentifiers");
-        TryReloadWithFirstValue("StrideGraphicsApi", "StrideGraphicsApis");
-
+        // With its formatting: the callers that change the project save it (Save), and the file is the user's
+        var collection = new Microsoft.Build.Evaluation.ProjectCollection(globalProperties);
+        var project = new MicrosoftProject(ProjectRootElement.Open(fullProjectLocation, collection, preserveFormatting: true), null, null, collection);
+        PickCrossTargetingValues(project);
         return project;
+    }
+
+    /// <summary>
+    /// Saves the changes of a project file opened with its formatting, as <see cref="LoadProject"/> opens it, with the line endings
+    /// of the file.
+    /// </summary>
+    public static void Save(MicrosoftProject project) => Save(project.Xml);
+
+    /// <inheritdoc cref="Save(MicrosoftProject)"/>
+    public static void Save(ProjectRootElement project)
+    {
+        // MSBuild ends the lines of an element it adds as the only child of a new one, such as the item of a new group, with the
+        // line ending of the machine (Environment.NewLine), having no line of the file to copy: a file with the other one, an LF
+        // file on Windows or a CRLF file on Linux and macOS, gets its own back
+        var path = project.FullPath;
+        var lineEnding = File.Exists(path) ? LineEndingOf(File.ReadAllBytes(path)) : null;
+        project.Save();
+        if (lineEnding is null)
+            return;
+
+        var saved = File.ReadAllBytes(path);
+        var matched = WithLineEnding(saved, lineEnding.Value);
+        if (!matched.AsSpan().SequenceEqual(saved))
+            File.WriteAllBytes(path, matched);
+    }
+
+    // Whether every line of a text in UTF-8 or ASCII ends with \r\n (true) or with \n (false); null when they are mixed, or when
+    // there is no line or the text is in UTF-16, whose bytes this doesn't read
+    internal static bool? LineEndingOf(byte[] text)
+    {
+        if (text is [0xFF, 0xFE, ..] or [0xFE, 0xFF, ..])
+            return null;
+        var (carriageReturns, lineFeedsOnly) = (0, 0);
+        for (var i = 0; i < text.Length; i++)
+        {
+            if (text[i] != '\n')
+                continue;
+            if (i > 0 && text[i - 1] == '\r')
+                carriageReturns++;
+            else
+                lineFeedsOnly++;
+        }
+        return (carriageReturns, lineFeedsOnly) switch
+        {
+            ( > 0, 0) => true,
+            (0, > 0) => false,
+            _ => null,
+        };
+    }
+
+    // The text with every line ending with \r\n (carriageReturns) or with \n
+    internal static byte[] WithLineEnding(byte[] text, bool carriageReturns)
+    {
+        var result = new List<byte>(text.Length + text.Length / 32);
+        foreach (var value in text)
+        {
+            if (value == '\n')
+            {
+                var afterCarriageReturn = result.Count > 0 && result[^1] == '\r';
+                if (carriageReturns && !afterCarriageReturn)
+                    result.Add((byte)'\r');
+                else if (!carriageReturns && afterCarriageReturn)
+                    result.RemoveAt(result.Count - 1);
+            }
+            result.Add(value);
+        }
+        return [.. result];
+    }
+
+    /// <summary>
+    /// Evaluates again a project that <see cref="LoadProject"/> loaded, with one value of each of its <c>TargetFrameworks</c>,
+    /// <c>RuntimeIdentifiers</c> and <c>StrideGraphicsApis</c> lists as the change of the project left them.
+    /// </summary>
+    /// <param name="project">The project, with its changes.</param>
+    public static void UpdateCrossTargetingValues(MicrosoftProject project)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        PickCrossTargetingValues(project);
+    }
+
+    // Evaluates the project with one value of each list, as a build of it: the values the caller gave stay, and so do the ones
+    // the project sets itself. In place, so that the evaluations share the parsed imports of the collection.
+    private static void PickCrossTargetingValues(MicrosoftProject project)
+    {
+        // One by one, as a condition of a list may depend on the value picked before
+        foreach (var (valuePropertyName, valuesPropertyName) in CrossTargetingProperties)
+        {
+            if (project.ProjectCollection.GlobalProperties.ContainsKey(valuePropertyName))
+                continue;
+
+            project.ReevaluateIfNecessary();
+            var propertyValues = project.GetPropertyValue(valuesPropertyName);
+            var entries = propertyValues.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            if (entries.Length == 0)
+                continue;
+            var isKept = project.GlobalProperties.TryGetValue(valuePropertyName, out var value)
+                ? entries.Contains(value, StringComparer.OrdinalIgnoreCase)
+                : !string.IsNullOrWhiteSpace(project.GetPropertyValue(valuePropertyName));
+            if (!isKept)
+                project.SetGlobalProperty(valuePropertyName, PickCrossTargetingValue(project, valuePropertyName, propertyValues, entries));
+        }
+        project.ReevaluateIfNecessary();
+    }
+
+    // The properties that a project lists several values of, with the property of one value, which a build of it sets
+    private static readonly (string Value, string Values)[] CrossTargetingProperties =
+    [
+        ("TargetFramework", "TargetFrameworks"),
+        ("RuntimeIdentifier", "RuntimeIdentifiers"),
+        ("StrideGraphicsApi", "StrideGraphicsApis"),
+    ];
+
+    // The value of the list that the project is evaluated with. Of TargetFrameworks, a library gets the build the editor and the asset
+    // compiler load; an executable gets the first, whose platform the editor shows.
+    private static string PickCrossTargetingValue(MicrosoftProject project, string valuePropertyName, string propertyValues, string[] entries)
+    {
+        var value = valuePropertyName == "TargetFramework" && GetProjectTypeFromProject(project) == ProjectType.Library ? GetHostTargetFramework(propertyValues) : null;
+        return value ?? entries[0];
     }
 
     /// <summary>
@@ -694,7 +811,7 @@ public static class VSProjectHelper
             }
 
             if (dirty)
-                root.Save();
+                Save(root);
         }
         finally
         {
@@ -709,16 +826,24 @@ public static class VSProjectHelper
 
     private class LoggerRedirect : Microsoft.Build.Utilities.Logger
     {
+        // The ExtendedType of the progress of the asset compiler, as StrideExecWithLogLevels (Stride.Build.Tasks) logs it
+        private const string AssetCompilerProgressType = "StrideAssetCompilerProgress";
+
         private readonly ILogger logger;
         private readonly bool onlyErrors;
         private readonly List<string>? errors;
+        private readonly IProgress<GameBuildProgress>? progress;
+        // The name of each project the build runs, by its project context, for the progress of its messages
+        private readonly Dictionary<int, string> projectNames = [];
 
         /// <param name="errors">Gets the errors too, when not <c>null</c>.</param>
-        public LoggerRedirect(ILogger logger, bool onlyErrors = false, List<string>? errors = null)
+        /// <param name="progress">Receives the projects the build runs and the progress of their asset compilers, when not <c>null</c>.</param>
+        public LoggerRedirect(ILogger logger, bool onlyErrors = false, List<string>? errors = null, IProgress<GameBuildProgress>? progress = null)
         {
             this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
             this.onlyErrors = onlyErrors;
             this.errors = errors;
+            this.progress = progress;
         }
 
         public override void Initialize(IEventSource eventSource)
@@ -730,6 +855,50 @@ public static class VSProjectHelper
                 eventSource.WarningRaised += WarningRaised;
             }
             eventSource.ErrorRaised += ErrorRaised;
+            if (progress != null)
+                eventSource.ProjectStarted += ProjectStarted;
+        }
+
+        void ProjectStarted(object sender, ProjectStartedEventArgs e)
+        {
+            if (Path.GetFileNameWithoutExtension(e.ProjectFile) is not { Length: > 0 } name || e.BuildEventContext is null)
+                return;
+            lock (projectNames)
+                projectNames[e.BuildEventContext.ProjectContextId] = name;
+            // The builds of a project's default targets: not the calls of other projects for their paths and properties
+            if (string.IsNullOrEmpty(e.TargetNames) || e.TargetNames.Split(';').Contains("Build", StringComparer.OrdinalIgnoreCase))
+                progress!.Report(new GameBuildProgress(name, GameBuildPhase.Project));
+        }
+
+        // The progress of an asset compiler: "loading", "assets" with its counts and the running asset, "bundles", "done"
+        private bool TryReportAssetCompilerProgress(BuildMessageEventArgs e)
+        {
+            if (e is not ExtendedBuildMessageEventArgs { ExtendedType: AssetCompilerProgressType, ExtendedMetadata: { } metadata })
+                return false;
+            if (progress == null || e.BuildEventContext is null)
+                return true;
+
+            string? project;
+            lock (projectNames)
+                projectNames.TryGetValue(e.BuildEventContext.ProjectContextId, out project);
+            if (project == null)
+                return true;
+
+            metadata.TryGetValue("Phase", out var phase);
+            int.TryParse(metadata.TryGetValue("Done", out var done) ? done : null, out var doneCount);
+            int.TryParse(metadata.TryGetValue("Total", out var total) ? total : null, out var totalCount);
+            metadata.TryGetValue("Running", out var running);
+            GameBuildPhase? buildPhase = phase switch
+            {
+                "loading" => GameBuildPhase.LoadingAssets,
+                "assets" => GameBuildPhase.Assets,
+                "bundles" => GameBuildPhase.Bundles,
+                "done" => GameBuildPhase.AssetsDone,
+                _ => null,
+            };
+            if (buildPhase is { } knownPhase)
+                progress.Report(new GameBuildProgress(project, knownPhase, doneCount, totalCount, running));
+            return true;
         }
 
         /// <summary>
@@ -753,6 +922,10 @@ public static class VSProjectHelper
 
         void MessageRaised(object sender, BuildMessageEventArgs e)
         {
+            // Shown as a progress, not in the log
+            if (TryReportAssetCompilerProgress(e))
+                return;
+
             var message = WithLocation(e.File, e.LineNumber, e.ColumnNumber, e.Message);
 
             // Redirect task execution messages to verbose output
@@ -821,8 +994,8 @@ public static class VSProjectHelper
             ArgumentNullException.ThrowIfNull(logger);
 
             // Make sure that we are using the project collection from the loaded project, otherwise we are getting
-            // weird cache behavior with the msbuild system
-            var projectInstance = new ProjectInstance(project.Xml, project.ProjectCollection.GlobalProperties, project.ToolsVersion, project.ProjectCollection);
+            // weird cache behavior with the msbuild system. The project's global properties hold the values LoadProject picked.
+            var projectInstance = new ProjectInstance(project.Xml, project.GlobalProperties, project.ToolsVersion, project.ProjectCollection);
 
             BuildTask = Task.Run(() =>
             {
@@ -834,6 +1007,7 @@ public static class VSProjectHelper
                     if (IsCanceled)
                         return new BuildResult();
 
+                    UseOwnBuildNodes();
                     return mainBuildManager.Build(
                         new BuildParameters(project.ProjectCollection)
                         {

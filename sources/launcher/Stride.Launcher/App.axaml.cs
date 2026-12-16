@@ -1,14 +1,13 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
-using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Styling;
+using Markdig;
 using MarkView.Avalonia;
-using MarkView.Avalonia.Rendering;
 using Stride.Core.Presentation.Avalonia.Services;
 using Stride.Core.Presentation.Avalonia.Windows;
 using Stride.Core.Presentation.Services;
@@ -109,7 +108,7 @@ public partial class App : Application
     private static void InitializeMarkdownViewer()
     {
         // Global pipeline — applies to every MarkdownViewer in the app
-        MarkdownViewerDefaults.Pipeline = new Markdig.MarkdownPipelineBuilder()
+        MarkdownViewerDefaults.Pipeline = new MarkdownPipelineBuilder()
             .UseSupportedExtensions()
             .UseAbbreviations()
             .UseAlertBlocks()
@@ -128,22 +127,7 @@ public partial class App : Application
 #endif
 
         // Global link handler — handles external links for every MarkdownViewer in the app
-        MarkdownViewer.LinkClickedEvent.AddClassHandler<MarkdownViewer>(OnLinkClicked);
-
-        static void OnLinkClicked(MarkdownViewer sender, LinkClickedEventArgs e)
-        {
-            try
-            {
-                var url = e.Url.EndsWith(".md", StringComparison.OrdinalIgnoreCase)
-                    ? e.Url[..^3] + ".html"
-                    : e.Url;
-                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-            }
-            catch
-            {
-                // Ignore failures to open browser
-            }
-        }
+        MarkdownViewer.LinkClickedEvent.AddClassHandler<MarkdownViewer>((_, e) => MarkdownLinks.Open(e.Url));
     }
 
     private static ViewModelServiceProvider InitializeServiceProvider()

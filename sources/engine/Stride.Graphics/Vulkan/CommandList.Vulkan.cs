@@ -33,12 +33,9 @@ namespace Stride.Graphics
         /// </summary>
         internal int NativePipelineBindCount;
 
-        // Per-CB layout state, per subresource. A texture's shared LayoutTracker is mutated by every
-        // CB's ResourceBarrierTransition calls in arbitrary order, which disagrees with Vulkan's
-        // per-execution-order layout tracking when CBs record concurrently. This map remembers what
-        // layouts THIS CB believes each texture holds for the draws it records.
-        // Cleared on Reset. The first touch of a texture in a CB falls back to the shared tracker; the
-        // layout changes are also recorded, so submission corrects that guess (SubmittedLayoutReplay).
+        // The layouts this command list believes each Texture (not a View) holds, per subresource, for the draws it records.
+        // The first use of a Texture copies the shared tracker and records the guess, which submission corrects
+        // (SubmittedLayoutReplay). Cleared on Reset.
         private readonly Dictionary<Texture, SubresourceLayoutTracker> currentCbLayouts = new();
 
         // Scratch lists for the barriers of one call. Reused to avoid per-call allocs.
@@ -196,14 +193,25 @@ namespace Stride.Graphics
             GraphicsDevice.ExecuteCommandList(Close());
         }
 
-        private unsafe void FlushInternal(bool wait)
+        internal unsafe void FlushInternal(bool wait)
         {
-            var commandListFenceValue = GraphicsDevice.ExecuteCommandListInternal(Close());
+            // The new command buffer starts with nothing bound: keep the state of the old one, so recording goes on as without a flush
+            var pipelineState = activePipeline;
+            var descriptorSets = boundDescriptorSets.ToArray();
+            var boundBuffers = SaveBoundBuffers();
+            var stencilReference = activeStencilReference;
+
+            var syncPoint = GraphicsDevice.ExecuteCommandListInternal(Close());
 
             if (wait)
-                GraphicsDevice.CommandListFence.WaitForFenceCPUInternal(commandListFenceValue);
+                syncPoint.Wait();
 
             Reset();
+
+            SetPipelineState(pipelineState);
+            boundDescriptorSets.AddRange(descriptorSets);
+            RestoreBoundBuffers(boundBuffers);
+            activeStencilReference = stencilReference;
         }
 
         /// <summary>
@@ -367,7 +375,7 @@ namespace Stride.Graphics
             };
 
             VkDescriptorSet localDescriptorSet;
-            GraphicsDevice.NativeDeviceApi.vkAllocateDescriptorSets(GraphicsDevice.NativeDevice, &allocateInfo, &localDescriptorSet);
+            GraphicsDevice.NativeDeviceApi.vkAllocateDescriptorSets(&allocateInfo, &localDescriptorSet);
             descriptorSet = localDescriptorSet;
 
 #if !STRIDE_GRAPHICS_NO_DESCRIPTOR_COPIES
@@ -389,7 +397,7 @@ namespace Stride.Graphics
             }
 
             fixed (VkCopyDescriptorSet* fCopiesItems = CollectionsMarshal.AsSpan(copies))
-                GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(GraphicsDevice.NativeDevice, 0, null, (uint) copies.Count, fCopiesItems);
+                GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(0, null, (uint) copies.Count, fCopiesItems);
 #else
             var bindingCount = activePipeline.DescriptorBindingMapping.Count;
             var writes = stackalloc VkWriteDescriptorSet[bindingCount];
@@ -419,28 +427,30 @@ namespace Stride.Graphics
                     case VkDescriptorType.SampledImage:
                         {
                             var texture = heapObject.Value as Texture;
-                            // The descriptor's layout field must match the image's actual layout as
-                            // this CB understands it, for the subresources the view reads. Use the per-CB
-                            // map rather than the shared tracker (which can be mutated by other CBs
-                            // recording concurrently).
+                            // A texture not created yet (a streamed one before its first mips) binds the empty texture, as D3D binds it as null
+                            if (texture?.NativeImageView == VkImageView.Null)
+                                texture = null;
+                            // The descriptor's layout must be the one the image is in when the draw runs. The layout this
+                            // command list assumes is recorded, and corrected at submission if an earlier submission left another.
                             var parent = texture?.RootTexture;
-                            BarrierLayout? perCb = null;
-                            if (parent != null && currentCbLayouts.TryGetValue(parent, out var cbTracker))
-                            {
-                                var viewRange = texture.GetViewSubResourceRange();
-                                perCb = cbTracker.Get((uint) parent.GetSubResourceIndex(viewRange.ArraySliceStart, viewRange.MipStart));
-                            }
-                            // Sampling the depth buffer while it is bound as a read-only attachment:
-                            // the image rides in DepthStencilReadOnlyOptimal, including on worker
-                            // command lists that did not record the transition themselves.
-                            bool sampledBoundReadOnlyDepth = depthStencilBuffer != null
+                            bool sampledBoundReadOnlyDepth = parent != null && depthStencilBuffer != null
                                 && (depthStencilBuffer.IsDepthStencilReadOnly || DepthStencilAccess == DepthStencilAccess.Read)
                                 && parent == depthStencilBuffer.RootTexture;
-                            var imageLayout = perCb == BarrierLayout.DepthStencilRead || (perCb == null && sampledBoundReadOnlyDepth)
-                                ? VkImageLayout.DepthStencilReadOnlyOptimal
-                                : perCb is { } tracked && BarrierMapping.ToVkImageLayout(tracked) == VkImageLayout.General
-                                    ? VkImageLayout.General
-                                    : VkImageLayout.ShaderReadOnlyOptimal;
+                            var imageLayout = VkImageLayout.ShaderReadOnlyOptimal;
+                            if (sampledBoundReadOnlyDepth)
+                            {
+                                imageLayout = VkImageLayout.DepthStencilReadOnlyOptimal;
+                            }
+                            else if (parent != null)
+                            {
+                                ref var tracker = ref GetCbLayoutTracker(parent);
+                                var viewRange = texture.GetViewSubResourceRange();
+                                var layout = tracker.Get((uint) parent.GetSubResourceIndex(viewRange.ArraySliceStart, viewRange.MipStart));
+                                if (layout == BarrierLayout.DepthStencilRead)
+                                    imageLayout = VkImageLayout.DepthStencilReadOnlyOptimal;
+                                else if (BarrierMapping.ToVkImageLayout(layout) == VkImageLayout.General)
+                                    imageLayout = VkImageLayout.General;
+                            }
                             descriptorData->ImageInfo = new VkDescriptorImageInfo { imageView = texture?.NativeImageView ?? GraphicsDevice.EmptyTexture.NativeImageView, imageLayout = imageLayout };
                             write->pImageInfo = &descriptorData->ImageInfo;
                             break;
@@ -487,7 +497,7 @@ namespace Stride.Graphics
                 }
             }
 
-            GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets(GraphicsDevice.NativeDevice, (uint)bindingCount, writes, descriptorCopyCount: 0, descriptorCopies: null);
+            GraphicsDevice.NativeDeviceApi.vkUpdateDescriptorSets((uint)bindingCount, writes, descriptorCopyCount: 0, descriptorCopies: null);
 #endif
             GraphicsDevice.NativeDeviceApi.vkCmdBindDescriptorSets(NativeCommandBuffer, activePipeline.IsCompute ? VkPipelineBindPoint.Compute : VkPipelineBindPoint.Graphics, activePipeline.NativeLayout, firstSet: 0, descriptorSetCount: 1, &localDescriptorSet, dynamicOffsetCount: 0, dynamicOffsets: null);
         }
@@ -813,7 +823,7 @@ namespace Stride.Graphics
             ref var tracker = ref CollectionsMarshal.GetValueRefOrAddDefault(currentCbLayouts, texture, out bool exists);
             if (!exists)
             {
-                tracker = texture.LayoutTracker.Clone();
+                tracker = texture.CloneLayoutTracker();
                 SubmittedLayoutReplay.RecordAssumed(OpenCommandList.RecordedTransitions, texture, tracker);
             }
             return ref tracker;
@@ -843,7 +853,7 @@ namespace Stride.Graphics
                 return;
 
             // Mirrored to the shared tracker, for the next command list that uses the texture
-            texture.LayoutTracker = tracker;
+            texture.StoreLayoutTracker(tracker);
             foreach (var transition in transitions)
             {
                 AddPendingBarrier(ImageBarrier(texture, transition.Subresource, transition.LayoutBefore, newLayout));
@@ -868,7 +878,7 @@ namespace Stride.Graphics
                 OpenCommandList.RecordedTransitions.Add(new RecordedTransition(texture, transition.Subresource, transferLayout, transition.LayoutBefore));
             }
             tracker.CollapseIfUniform();
-            texture.LayoutTracker = tracker;
+            texture.StoreLayoutTracker(tracker);
         }
 
         /// <summary>
@@ -914,6 +924,64 @@ namespace Stride.Graphics
                 EndBufferTransfer(destination.NativeBuffer, destination.NativePipelineStageMask, destination.NativeAccessMask, VkAccessFlags.TransferWrite);
             else
                 RestoreAfterTransfer(destination, destinationTransferTransitions, BarrierLayout.CopyDest);
+        }
+
+        /// <summary>
+        ///   Copies a Texture to a Vulkan image that Stride doesn't track, such as an OpenXR swapchain image.
+        /// </summary>
+        /// <param name="source">The Texture to copy: its first mip level and array slice.</param>
+        /// <param name="destination">The color image to copy to, of the same size and format class as <paramref name="source"/>, with one mip level and one array slice.</param>
+        /// <param name="destinationLayout">The layout <paramref name="destination"/> is in, before and after the copy.</param>
+        internal void CopyToExternalImage(Texture source, VkImage destination, VkImageLayout destinationLayout)
+            => CopyWithExternalImage(source, destination, destinationLayout, toExternal: true);
+
+        /// <summary>
+        ///   Copies a Vulkan image that Stride doesn't track, such as an OpenXR swapchain image, to a Texture.
+        /// </summary>
+        /// <param name="source">The color image to copy, of the same size and format class as <paramref name="destination"/>, with one mip level and one array slice.</param>
+        /// <param name="sourceLayout">The layout <paramref name="source"/> is in, before and after the copy.</param>
+        /// <param name="destination">The Texture to copy to: its first mip level and array slice.</param>
+        internal void CopyFromExternalImage(VkImage source, VkImageLayout sourceLayout, Texture destination)
+            => CopyWithExternalImage(destination, source, sourceLayout, toExternal: false);
+
+        private void CopyWithExternalImage(Texture texture, VkImage externalImage, VkImageLayout externalLayout, bool toExternal)
+        {
+            RecordDebugCounter(DebugCounterKind.Copy);
+            CleanupRenderPass();
+
+            var transferLayout = toExternal ? BarrierLayout.CopySource : BarrierLayout.CopyDest;
+            var transitions = toExternal ? sourceTransferTransitions : destinationTransferTransitions;
+            TransitionTexture(texture, range: null, subresource: 0, transferLayout, transitions);
+
+            // Stride doesn't know what used the image before or uses it after: every command and access
+            var externalRange = new VkImageSubresourceRange(VkImageAspectFlags.Color, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1);
+            var externalAccess = VkAccessFlags.MemoryRead | VkAccessFlags.MemoryWrite;
+            var (copyLayout, copyAccess) = toExternal
+                ? (VkImageLayout.TransferDstOptimal, VkAccessFlags.TransferWrite)
+                : (VkImageLayout.TransferSrcOptimal, VkAccessFlags.TransferRead);
+            AddPendingBarrier(PipelineBarriers.ImageBarrier(externalImage, externalRange,
+                                                            VkPipelineStageFlags.AllCommands, externalAccess, externalLayout,
+                                                            VkPipelineStageFlags.Transfer, copyAccess, copyLayout));
+            BeginCommandOutsideRenderPass();
+
+            var copy = new VkImageCopy
+            {
+                srcSubresource = new VkImageSubresourceLayers(toExternal ? texture.NativeImageAspect : VkImageAspectFlags.Color, mipLevel: 0, baseArrayLayer: 0, layerCount: 1),
+                dstSubresource = new VkImageSubresourceLayers(toExternal ? VkImageAspectFlags.Color : texture.NativeImageAspect, mipLevel: 0, baseArrayLayer: 0, layerCount: 1),
+                extent = new VkExtent3D(texture.Width, texture.Height, 1),
+            };
+            unsafe
+            {
+                if (toExternal)
+                    GraphicsDevice.NativeDeviceApi.vkCmdCopyImage(NativeCommandBuffer, texture.NativeImage, VkImageLayout.TransferSrcOptimal, externalImage, VkImageLayout.TransferDstOptimal, regionCount: 1, &copy);
+                else
+                    GraphicsDevice.NativeDeviceApi.vkCmdCopyImage(NativeCommandBuffer, externalImage, VkImageLayout.TransferSrcOptimal, texture.NativeImage, VkImageLayout.TransferDstOptimal, regionCount: 1, &copy);
+            }
+
+            AddPendingBarrier(PipelineBarriers.ImageBarrier(externalImage, externalRange,
+                                                            VkPipelineStageFlags.Transfer, copyAccess, copyLayout,
+                                                            VkPipelineStageFlags.AllCommands, externalAccess, externalLayout));
+            RestoreAfterTransfer(texture, transitions, transferLayout);
         }
 
         /// <summary>
@@ -1573,8 +1641,7 @@ namespace Stride.Graphics
                             GraphicsDevice.NativeDeviceApi.vkCmdCopyImageToBuffer(NativeCommandBuffer, sourceParent.NativeImage, VkImageLayout.TransferSrcOptimal, destinationParent.NativeBuffer, regionCount: 1, &copy);
                         }
 
-                        // VkFence for host access
-                        destinationParent.CommandListFenceValue = null;
+                        // Host access waits for the submission
                         destinationParent.UpdatingCommandList = this;
                         OpenCommandList.StagingResources.Add(destinationParent);
                     }
@@ -1628,8 +1695,7 @@ namespace Stride.Graphics
 
                 if (destinationBuffer.Usage == GraphicsResourceUsage.Staging)
                 {
-                    // VkFence for host access
-                    destinationBuffer.CommandListFenceValue = null;
+                    // Host access waits for the submission
                     destinationBuffer.UpdatingCommandList = this;
                     OpenCommandList.StagingResources.Add(destinationBuffer);
                 }
@@ -1734,8 +1800,7 @@ namespace Stride.Graphics
                         GraphicsDevice.NativeDeviceApi.vkCmdCopyImageToBuffer(NativeCommandBuffer, sourceParent.NativeImage, VkImageLayout.TransferSrcOptimal, destinationParent.NativeBuffer, 1, &copy);
                     }
 
-                    //// VkFence for host access
-                    destinationParent.CommandListFenceValue = null;
+                    // Host access waits for the submission
                     destinationParent.UpdatingCommandList = this;
                     OpenCommandList.StagingResources.Add(destinationParent);
                 }
@@ -1793,7 +1858,6 @@ namespace Stride.Graphics
 
                 if (destinationBuffer.Usage == GraphicsResourceUsage.Staging)
                 {
-                    destinationBuffer.CommandListFenceValue = null;
                     destinationBuffer.UpdatingCommandList = this;
                     OpenCommandList.StagingResources.Add(destinationBuffer);
                 }
@@ -2004,8 +2068,8 @@ namespace Stride.Graphics
         /// <param name="subResourceIndex">Index of the sub resource.</param>
         /// <param name="mapMode">The map mode.</param>
         /// <param name="doNotWait">if set to <c>true</c> this method will return immediately if the resource is still being used by the GPU for writing. Default is false</param>
-        /// <param name="offsetInBytes">The offset information in bytes.</param>
-        /// <param name="lengthInBytes">The length information in bytes.</param>
+        /// <param name="offsetInBytes">The offset in bytes from the beginning of the sub-resource.</param>
+        /// <param name="lengthInBytes">The length in bytes to map. Defaults to 0, which means the rest of the sub-resource after <paramref name="offsetInBytes"/>.</param>
         /// <returns>Pointer to the sub resource to map.</returns>
         public unsafe partial MappedResource MapSubResource(GraphicsResource resource, int subResourceIndex, MapMode mapMode, bool doNotWait = false, int offsetInBytes = 0, int lengthInBytes = 0)
         {
@@ -2013,15 +2077,16 @@ namespace Stride.Graphics
 
             var rowPitch = 0;
             var usage = GraphicsResourceUsage.Default;
+            var memoryOffset = offsetInBytes;
 
             if (resource is Texture texture)
             {
                 usage = texture.Usage;
                 if (lengthInBytes == 0)
-                    lengthInBytes = texture.ComputeSubResourceSize(subResourceIndex);
+                    lengthInBytes = texture.ComputeSubResourceSize(subResourceIndex) - offsetInBytes;
                 rowPitch = texture.ComputeRowPitch(subResourceIndex % texture.MipLevelCount);
 
-                offsetInBytes += texture.ComputeBufferOffset(subResourceIndex, depthSlice: 0);
+                memoryOffset += texture.ComputeBufferOffset(subResourceIndex, depthSlice: 0);
             }
             else
             {
@@ -2029,7 +2094,7 @@ namespace Stride.Graphics
                 {
                     usage = buffer.Usage;
                     if (lengthInBytes == 0)
-                        lengthInBytes = buffer.SizeInBytes;
+                        lengthInBytes = buffer.SizeInBytes - offsetInBytes;
                 }
             }
 
@@ -2057,8 +2122,8 @@ namespace Stride.Graphics
                 if (
                     // used in command list which hasn't be submitted yet? (only valid if our own, checked later)
                     resource.UpdatingCommandList is not null
-                    // updated in a previous command list which hasn't be finished yet
-                    || (resource.CommandListFenceValue is not null && !GraphicsDevice.CommandListFence.IsFenceCompleteInternal(resource.CommandListFenceValue.Value)))
+                    // written by a submission which hasn't finished yet
+                    || !resource.WriteSyncPoint.IsCompleted)
                 {
                     // User told us not to wait, return right away
                     if (doNotWait)
@@ -2068,39 +2133,26 @@ namespace Stride.Graphics
 
                     if (resource.UpdatingCommandList == this)
                         // Need to flush? (check if part of current command list)
-                        // resource.CommandListFenceValue should be set after
+                        // Its submission sets resource.WriteSyncPoint
                         FlushInternal(false);
                     else if (resource.UpdatingCommandList is not null)
-                        // Another command list updated this resource, but it's not been submitted (otherwise it would be stored in resource.CommandListFenceValue
+                        // Another command list updated this resource, but it's not been submitted (otherwise it would be stored in resource.WriteSyncPoint)
                         throw new InvalidOperationException("CommandList updating the staging resource has not been submitted");
-
-                    if (resource.CommandListFenceValue is null)
-                        throw new InvalidOperationException($"Invalid state for {resource.CommandListFenceValue}");
-
-                    GraphicsDevice.CommandListFence.WaitForFenceCPUInternal(resource.CommandListFenceValue.Value);
-
-                    // We're now up to date, remove command list fence value (if any)
-                    resource.CommandListFenceValue = null;
                 }
             }
 
-            // Also make sure all copy queues are done
-            // (important for all cases, since it uploads initial data and also set resource barrier)
-            if (resource.CopyFenceValue.HasValue)
-            {
-                GraphicsDevice.CopyFence.WaitForFenceCPUInternal(resource.CopyFenceValue.Value);
-                resource.CopyFenceValue = null;
-            }
+            // Every CPU access waits for the GPU writes: the initial data and its layout transition too
+            resource.WriteSyncPoint.Wait();
 
             void* mappedMemory;
-            GraphicsDevice.NativeDeviceApi.vkMapMemory(GraphicsDevice.NativeDevice, resource.NativeMemory, (ulong) offsetInBytes, (ulong) lengthInBytes, VkMemoryMapFlags.None, &mappedMemory);
+            GraphicsDevice.NativeDeviceApi.vkMapMemory(resource.NativeMemory, (ulong) memoryOffset, (ulong) lengthInBytes, VkMemoryMapFlags.None, &mappedMemory);
             return new MappedResource(resource, subResourceIndex, new DataBox((IntPtr) mappedMemory, rowPitch, slicePitch: 0), offsetInBytes, lengthInBytes);
         }
 
         // TODO GRAPHICS REFACTOR what should we do with this?
         public unsafe partial void UnmapSubResource(MappedResource unmapped)
         {
-            GraphicsDevice.NativeDeviceApi.vkUnmapMemory(GraphicsDevice.NativeDevice, unmapped.Resource.NativeMemory);
+            GraphicsDevice.NativeDeviceApi.vkUnmapMemory(unmapped.Resource.NativeMemory);
         }
 
         /// <inheritdoc/>
@@ -2110,7 +2162,7 @@ namespace Stride.Graphics
 
             if (descriptorPool != VkDescriptorPool.Null)
             {
-                GraphicsDevice.DescriptorPools.RecycleObject(GraphicsDevice.CommandListFence.NextFenceValue - 1, descriptorPool);
+                GraphicsDevice.DescriptorPools.RecycleObject(GraphicsDevice.CommandListFence.LastSignaledValue, descriptorPool);
                 descriptorPool = VkDescriptorPool.Null;
             }
 

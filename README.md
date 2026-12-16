@@ -20,7 +20,7 @@
 The engine of CrafterDudes: upstream `master` with the changes below, each merged from a branch of its own.
 `master` mirrors stride3d/stride.
 
-Upstream in `crafter`: `master` at [935c01107](https://github.com/stride3d/stride/commit/935c01107) (2026-12-05), version 4.5.9.
+Upstream in `crafter`: `master` at [269a8a475](https://github.com/stride3d/stride/commit/269a8a475) (2026-12-16), version 4.5.12.
 
 | Change | Branch | Upstream | What it does |
 | --- | --- | --- | --- |
@@ -35,7 +35,7 @@ upstream, its row goes.
 
 ## The crafter builds
 
-Each build is a Stride custom build with the tag `crafter`, `4.5.9-crafter.<run>`, on the NuGet feed
+Each build is a Stride custom build with the tag `crafter`, `4.5.12-crafter.<run>`, on the NuGet feed
 <https://nuget.delustra.com/index.json>. Pack (Crafter) is started by hand. To see the builds in the launcher and the CLI:
 
 ```

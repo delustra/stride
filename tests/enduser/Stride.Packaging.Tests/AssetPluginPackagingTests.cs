@@ -76,6 +76,67 @@ public class AssetPluginPackagingTests : IDisposable
     }
 
     [Fact]
+    public void PluginPackedWithTargetFrameworksShipsItsAssets()
+    {
+        // A project with TargetFrameworks packs in its outer build, which NuGet gives the buildMultiTargeting/ files of
+        // its packages only: the packed sdpkg and the plugin's page must still reach the consumer.
+        var (result, consumerDir) = RunCase(declareAssetAssembly: true, targetFrameworks: true);
+        Assert.True(result.ExitCode == 0, $"Consumer build should succeed (exit {result.ExitCode}).");
+        Assert.DoesNotContain(UnresolvedSpinScript, result.Output);
+
+        var dbDir = Path.Combine(consumerDir, "obj", "stride", "assetbuild", "data", "db");
+        Assert.Matches(@"(?m)^/StrideAssetPlugin/PluginPage ", File.ReadAllText(IndexFile(dbDir)));
+    }
+
+    [Fact]
+    public void PluginWithUpgradeStepsNotRunFailsItsPackWithTargetFrameworks()
+    {
+        // The upgrade record is below the Stride references: the pack check fails the pack, from an inner build
+        var (pluginDir, version) = PluginWithTargetFrameworks("tfms-upgrade-check");
+        var pluginProject = Path.Combine(pluginDir, "StrideAssetPlugin.csproj");
+        File.WriteAllText(pluginProject, File.ReadAllText(pluginProject).Replace("</Project>", """
+              <ItemGroup>
+                <StrideUpgradeRecord Include="Stride" Version="4.5.0" />
+              </ItemGroup>
+            </Project>
+            """));
+
+        var pack = Dotnet.Exec(["pack", pluginProject, "-c", "Debug", "-nr:false", "-v:m", $"-p:StrideEngineVersion={version}", "-o", Path.Combine(pluginDir, "out")],
+            pluginDir, output, timeoutMin: 10);
+        Assert.True(pack.ExitCode != 0, "The pack of a project whose upgrade steps didn't run should fail.");
+        Assert.Contains("error Stride-4.5.1-C1", pack.Output);
+    }
+
+    [Fact]
+    public void StrideUpgradeAssetsRunsWithTargetFrameworks()
+    {
+        // A target named on the command line runs in the outer build, which forwards it to an inner build
+        var (pluginDir, version) = PluginWithTargetFrameworks("tfms-upgrade-assets");
+        // The asset compiler restores the project itself, without the properties of the command line
+        var pluginProject = Path.Combine(pluginDir, "StrideAssetPlugin.csproj");
+        File.WriteAllText(pluginProject, File.ReadAllText(pluginProject).Replace("$(StrideEngineVersion)", version));
+
+        var result = Dotnet.Exec(["build", pluginProject, "-t:StrideUpgradeAssets", "-c", "Debug", "-nr:false", "-v:m"], pluginDir, output, timeoutMin: 10);
+        Assert.True(result.ExitCode == 0, $"StrideUpgradeAssets should succeed (exit {result.ExitCode}).");
+    }
+
+    /// <summary>A copy of the plugin that sets TargetFrameworks, in a case tree of its own.</summary>
+    private (string PluginDir, string Version) PluginWithTargetFrameworks(string name)
+    {
+        TestEnvironment.EnsureSharedPackages();
+        var caseDir = Path.Combine(TestEnvironment.CasesRoot, $"plugin-{name}-{Guid.NewGuid():N}");
+        caseDirs.Add(caseDir);
+        var pluginDir = Path.Combine(caseDir, "plugin");
+        TestEnvironment.CopyDirectory(Path.Combine(TestEnvironment.FixturesDir(), "Plugin"), pluginDir);
+        NuGetConsumerFeed.WriteStrictNuGetConfig(pluginDir);
+        UseTargetFrameworks(Path.Combine(pluginDir, "StrideAssetPlugin.csproj"));
+        return (pluginDir, TestEnvironment.ResolveStrideVersion());
+    }
+
+    private static void UseTargetFrameworks(string project)
+        => File.WriteAllText(project, File.ReadAllText(project).Replace("<TargetFramework>net10.0</TargetFramework>", "<TargetFrameworks>net10.0</TargetFrameworks>"));
+
+    [Fact]
     public void ConsumerFailsWhenAssetAssemblyNotDeclared()
     {
         var (result, _) = RunCase(declareAssetAssembly: false);
@@ -108,14 +169,14 @@ public class AssetPluginPackagingTests : IDisposable
     /// Pack the plugin into an isolated feed, then build the consumer against it. Each case runs in
     /// its own temp tree, with a packages folder of its own for the fixed 1.0.0 plugin package.
     /// </summary>
-    private (ExecResult Result, string ConsumerDir) RunCase(bool declareAssetAssembly, bool viaProjectReference = false)
+    private (ExecResult Result, string ConsumerDir) RunCase(bool declareAssetAssembly, bool viaProjectReference = false, bool targetFrameworks = false)
     {
         TestEnvironment.EnsureSharedPackages();
         var version = TestEnvironment.ResolveStrideVersion();
         var fixtures = TestEnvironment.FixturesDir();
 
         var caseDir = Path.Combine(TestEnvironment.CasesRoot,
-            $"plugin-{(viaProjectReference ? "proj" : declareAssetAssembly ? "pos" : "neg")}-{Guid.NewGuid():N}");
+            $"plugin-{(viaProjectReference ? "proj" : targetFrameworks ? "tfms" : declareAssetAssembly ? "pos" : "neg")}-{Guid.NewGuid():N}");
         caseDirs.Add(caseDir);
         var pluginDir = Path.Combine(caseDir, "plugin");
         var consumerDir = Path.Combine(caseDir, "consumer");
@@ -126,6 +187,8 @@ public class AssetPluginPackagingTests : IDisposable
 
         // Plugin restores Stride.* from bin/packages.
         NuGetConsumerFeed.WriteStrictNuGetConfig(pluginDir);
+        if (targetFrameworks)
+            UseTargetFrameworks(Path.Combine(pluginDir, "StrideAssetPlugin.csproj"));
         if (viaProjectReference)
         {
             // Same fixture consumed as a project instead of its nupkg.

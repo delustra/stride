@@ -34,17 +34,13 @@ namespace Stride.AssetCompiler
         {
             Build,
             Pack,
-            UpdateGeneratedFiles,
             UpgradeAssets,
             AdoptCrashes,
         }
 
         private static Stopwatch clock;
 
-        // Modules are only meaningful when following the compiler's internals (verbose/debug output).
-        private static bool showModule;
-
-        private LogListener globalLoggerOnGlobalMessageLogged;
+        private BuildLogWriter consoleLogWriter;
 
         private PackageBuilder builder;
 
@@ -93,10 +89,14 @@ namespace Stride.AssetCompiler
                 { "list-options", "List the prototypes of these options, one per line: a trailing = takes a value.", v => listUpgradeOptions = v != null, true },
                 { "no-backup", "Skip backing up the files the upgrade overwrites (backup is on by default).", v => options.NoBackup = v != null },
                 { "resave-all", "Save every asset in the current format, also the ones the upgrade did not change.", v => options.ResaveAll = v != null },
-                { "no-record", "Don't record in the projects the version a completed upgrade moved them to (StridePackageUpgradeRecord), for projects that keep none, such as the samples of the Stride repository.", v => options.NoUpgradeRecord = v != null },
+                { "no-record", "Don't record in the projects the version a completed upgrade moved them to (StrideUpgradeRecord), for projects that keep none, such as the samples of the Stride repository.", v => options.NoUpgradeRecord = v != null },
                 { "report=", "Write what the upgrade did to each project, in Markdown, to this file. It doesn't change the upgrade-report.md next to the solution.", v => options.UpgradeReportPath = v },
                 { "keep-partial", "After a failed step, keep the files as the upgrade left them, and record the steps to finish by hand. By default, every file it changed is put back, in every project. Without a backup, the files are always kept.", v => options.KeepPartialUpgrade = v != null },
+                { "ask-on-failure", "After a failed step, ask whether to keep the files or put them back, for a tool that runs the upgrade, such as the Visual Studio extension: the question is a line of the output that starts with 'stride-upgrade-failed: ', the answer a line of the input, keep or revert. Without an answer, as --keep-partial says.", v => options.AskOnUpgradeFailure = v != null },
+                { "without-code-steps", "When the code steps of a project can't run, as no feed, nor the NuGet packages of this computer, has a build of Stride that its code binds with, or it can't be restored: upgrade it without them, and fix its code by hand, from the build errors and the places the upgrade report lists. By default, its upgrade stops before changing anything.", v => options.UpgradeWithoutCodeSteps = v != null },
+                { "ask-without-code-steps", "When the code steps of a project can't run, ask whether to upgrade it without them, for a tool that runs the upgrade, such as the Visual Studio extension: the question is a line of the output that starts with 'stride-upgrade-code-steps-unavailable: ', the answer a line of the input, upgrade or stop. Without an answer, as --without-code-steps says.", v => options.AskWithoutCodeSteps = v != null },
                 { "mark-finished", "Mark the upgrades kept unfinished as finished once their steps are done by hand, and upgrade.", v => options.MarkUpgradeFinished = v != null },
+                { "from=", "The Stride version the upgrade starts from, for projects whose Stride references were raised by hand (a NuGet update): it overrides the version of their Stride upgrade record (StrideUpgradeRecord), or stands in for a missing one, as for a Stride 4.4 project updated to 4.5 packages. Give the version of the references to count the steps up to them as done by hand.", v => options.UpgradeFromVersion = v },
                 { "retry", "Run again the project steps the upgrades kept unfinished left, and upgrade once none is left. Code steps don't run again: do them by hand.", v => options.RetryUnfinishedUpgrade = v != null },
                 // Hidden: 'stride upgrade' passes it when the project is on the version of this asset compiler
                 { "unfinished-only", "The project is on the version to upgrade to: don't upgrade, only end the upgrade kept unfinished with --mark-finished or --retry.", v => options.UnfinishedUpgradeOnly = v != null, true },
@@ -106,22 +106,18 @@ namespace Stride.AssetCompiler
             var p = new OptionSet
             {
                 "Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net) and Silicon Studio Corp. (https://www.siliconstudio.co.jp) All Rights Reserved",
-                "Stride Build Tool - Version: "
-                +
-                String.Format(
-                    "{0}.{1}.{2}",
-                    typeof(Program).Assembly.GetName().Version.Major,
-                    typeof(Program).Assembly.GetName().Version.Minor,
-                    typeof(Program).Assembly.GetName().Version.Build) + $" [{Stride.Graphics.GraphicsDevice.Platform}]",
+                $"Stride {StrideVersion.NuGetVersion} asset compiler [{Stride.Graphics.GraphicsDevice.Platform}]",
                 string.Format("Usage: {0} <command> <input> [options]*", exeName),
                 string.Empty,
-                "Commands: build | pack | upgrade | generate-code",
+                "Commands: build | pack | upgrade",
                 string.Empty,
                 "=== Options ===",
                 string.Empty,
                 { "h|help", "Show this message and exit", v => showHelp = v != null },
                 { "v|verbose", "Show more verbose progress logs", v => options.Verbose = v != null },
                 { "d|debug", "Show debug logs (imply verbose)", v => options.Debug = v != null },
+                // Hidden: the MSBuild task that runs the compiler (StrideExecWithLogLevels) passes it
+                { "log-level-prefixes", "Write the verbose lines too, prefixed with 'verbose: ', and the debug lines with 'debug: ', for the MSBuild task that logs each line at the importance of its level.", v => options.LogLevelPrefixes = v != null, true },
                 { "log", "Enable file logging", v => options.EnableFileLogging = v != null },
                 { "disable-auto-compile", "Disable auto-compile of projects", v => options.DisableAutoCompileProjects = v != null},
                 { "project-configuration=", "Project configuration", v => options.ProjectConfiguration = v },
@@ -197,7 +193,8 @@ namespace Stride.AssetCompiler
             foreach (var option in upgradeOptions)
                 p.Add(option);
 
-            TextWriterLogListener fileLogListener = null;
+            BuildLogWriter fileLogListener = null;
+            StreamWriter fileLogWriter = null;
 
             BuildResultCode exitCode;
 
@@ -216,12 +213,11 @@ namespace Stride.AssetCompiler
                         case "build": mode = BuilderMode.Build; break;
                         case "pack": mode = BuilderMode.Pack; break;
                         case "upgrade": mode = BuilderMode.UpgradeAssets; break;
-                        case "generate-code": mode = BuilderMode.UpdateGeneratedFiles; break;
                         // Internal: the MSBuild targets run this after a build to adopt any createdump minidumps.
                         case "crash-adopt": mode = BuilderMode.AdoptCrashes; break;
                         case "help": showHelp = true; break;
                         default:
-                            Console.Error.WriteLine($"Unknown command '{args[0]}'. Expected: build, pack, upgrade, generate-code.");
+                            Console.Error.WriteLine($"Unknown command '{args[0]}'. Expected: build, pack, upgrade.");
                             return (int)BuildResultCode.CommandLineError;
                     }
                     commandArgs = args[1..];
@@ -232,7 +228,7 @@ namespace Stride.AssetCompiler
                 }
                 else
                 {
-                    Console.Error.WriteLine("A command is required: build, pack, upgrade, generate-code.");
+                    Console.Error.WriteLine("A command is required: build, pack, upgrade.");
                     return (int)BuildResultCode.CommandLineError;
                 }
 
@@ -271,8 +267,8 @@ namespace Stride.AssetCompiler
                         options.PackageFile = input;
                 }
 
-                // upgrade / generate-code bypass ValidateOptions but still need an input file.
-                if ((mode == BuilderMode.UpgradeAssets || mode == BuilderMode.UpdateGeneratedFiles) && string.IsNullOrEmpty(options.PackageFile))
+                // upgrade bypasses ValidateOptions but still needs an input file.
+                if (mode == BuilderMode.UpgradeAssets && string.IsNullOrEmpty(options.PackageFile))
                 {
                     Console.Error.WriteLine("This command requires an input package/project file.");
                     return (int)BuildResultCode.CommandLineError;
@@ -280,14 +276,14 @@ namespace Stride.AssetCompiler
 
                 // Activate proper log level
                 buildEngineLogger.ActivateLog(options.LoggerType);
-                showModule = options.LoggerType <= LogMessageType.Verbose;
 
-                // Output logs to the console with colored messages
+                // Output logs to the console; a slave sends its logs to the master
                 if (options.SlavePipe == null)
                 {
-                    globalLoggerOnGlobalMessageLogged = new ConsoleLogListener { LogMode = ConsoleLogMode.Always };
-                    globalLoggerOnGlobalMessageLogged.TextFormatter = FormatLog;
-                    GlobalLogger.GlobalMessageLogged += globalLoggerOnGlobalMessageLogged;
+                    consoleLogWriter = BuildLogWriter.ForConsole(options.LogLevelPrefixes, clock);
+                    consoleLogWriter.MinimumLevel = options.LoggerType;
+                    GlobalLogger.GlobalMessageLogged += consoleLogWriter;
+                    options.ProgressDisplay = consoleLogWriter;
                 }
 
                 // Before any verb runs: a misspelled option must not run the verb with its defaults
@@ -303,49 +299,13 @@ namespace Stride.AssetCompiler
                     return CompilerCrashCapture.AdoptNativeDumps(options);
                 }
 
-                if (mode == BuilderMode.UpdateGeneratedFiles)
-                {
-                    PackageSessionPublicHelper.FindAndSetMSBuildVersion();
-
-                    var csprojFile = options.PackageFile;
-
-                    var logger = new LoggerResult();
-                    var projectDirectory = new UDirectory(Path.GetDirectoryName(csprojFile));
-                    var package = Package.Load(logger, csprojFile, new PackageLoadParameters()
-                    {
-                        LoadMissingDependencies = false,
-                        AutoCompileProjects = false,
-                        LoadAssemblyReferences = false,
-                        AutoLoadTemporaryAssets = true,
-                        TemporaryAssetFilter = assetFile => AssetRegistry.IsProjectCodeGeneratorAssetFileExtension(assetFile.FilePath.GetFileExtension().ToLowerInvariant())
-                    });
-
-                    foreach (var assetItem in package.TemporaryAssets)
-                    {
-                        if (assetItem.Asset is IProjectFileGeneratorAsset projectGeneratorAsset)
-                        {
-                            try
-                            {
-                                options.Logger.Info($"Processing: {assetItem}");
-                                projectGeneratorAsset.SaveGeneratedAsset(assetItem);
-                            }
-                            catch (Exception e)
-                            {
-                                options.Logger.Error($"Unhandled exception while updating generated files for {assetItem}", e);
-                            }
-                        }
-                    }
-
-                    return (int)BuildResultCode.Successful;
-                }
-
                 if (mode == BuilderMode.UpgradeAssets)
                 {
                     PackageSessionPublicHelper.FindAndSetMSBuildVersion();
 
                     // The MSBuild nodes of the upgrade end with it: a node kept for reuse would hold the console or the output
-                    // pipes of whoever started the compiler for minutes. The salt keeps them apart from the nodes of other builds.
-                    Environment.SetEnvironmentVariable("MSBUILDNODEHANDSHAKESALT", $"Stride.AssetCompiler.{Environment.ProcessId}");
+                    // pipes of whoever started the compiler for minutes. Its own nodes only, so the shutdown leaves those of other builds.
+                    VSProjectHelper.UseOwnBuildNodes();
                     try
                     {
                         return UpgradeAssets(options);
@@ -405,12 +365,14 @@ namespace Stride.AssetCompiler
                         if (dirName != null)
                             Directory.CreateDirectory(dirName);
 
-                        fileLogListener = new TextWriterLogListener(new FileStream(logFileName, FileMode.Create)) { TextFormatter = FormatLog };
+                        fileLogWriter = new StreamWriter(new FileStream(logFileName, FileMode.Create));
+                        fileLogListener = BuildLogWriter.ForFile(fileLogWriter, clock);
+                        fileLogListener.MinimumLevel = options.LoggerType;
                         GlobalLogger.GlobalMessageLogged += fileLogListener;
                     }
 
-                    options.Logger.Info("BuildEngine arguments: " + string.Join(" ", args.Select(QuoteArgument)));
-                    options.Logger.Info("Starting builder.");
+                    // MSBuild logs the command line of the compiler itself, as its Exec task does
+                    options.Logger.Info(DescribeBuild(options));
                 }
                 else
                 {
@@ -450,13 +412,13 @@ namespace Stride.AssetCompiler
                 if (fileLogListener != null)
                 {
                     GlobalLogger.GlobalMessageLogged -= fileLogListener;
-                    fileLogListener.LogWriter.Close();
+                    fileLogWriter.Close();
                 }
 
-                // Output logs to the console with colored messages
-                if (globalLoggerOnGlobalMessageLogged != null)
+                if (consoleLogWriter != null)
                 {
-                    GlobalLogger.GlobalMessageLogged -= globalLoggerOnGlobalMessageLogged;
+                    GlobalLogger.GlobalMessageLogged -= consoleLogWriter;
+                    consoleLogWriter.Dispose();
                 }
                 if (builder != null && !IsSlave)
                 {
@@ -509,10 +471,16 @@ namespace Stride.AssetCompiler
                 return (int)BuildResultCode.CommandLineError;
             }
 
+            if (options.UpgradeFromVersion is not null && !PackageVersion.TryParse(options.UpgradeFromVersion, out _))
+            {
+                options.Logger.Error($"--from takes a version, such as 4.4.3: '{options.UpgradeFromVersion}' isn't one.");
+                return (int)BuildResultCode.CommandLineError;
+            }
+
             if (options.RevertUpgrade)
             {
                 if (options.RetryUnfinishedUpgrade || options.MarkUpgradeFinished || options.KeepPartialUpgrade || options.NoBackup || options.ResaveAll || options.UnfinishedUpgradeOnly
-                    || !string.IsNullOrEmpty(options.UpgradeReportPath))
+                    || !string.IsNullOrEmpty(options.UpgradeReportPath) || options.UpgradeFromVersion is not null)
                 {
                     options.Logger.Error("--revert puts back the files of the last upgrade and doesn't upgrade: it takes none of the other upgrade options.");
                     return (int)BuildResultCode.CommandLineError;
@@ -553,8 +521,13 @@ namespace Stride.AssetCompiler
                 // Snapshot every file the upgrade overwrites into a timestamped backup folder unless opted out.
                 BackupBeforeUpgrade = !options.NoBackup,
                 RecordUpgradedVersions = !options.NoUpgradeRecord,
-                PackageUpgradeFailed = _ => options.KeepPartialUpgrade ? PackageUpgradeFailedAnswer.Keep : PackageUpgradeFailedAnswer.Revert,
+                PackageUpgradeFailed = reports => (options.AskOnUpgradeFailure ? AskUpgradeFailed(reports) : null)
+                    ?? (options.KeepPartialUpgrade ? PackageUpgradeFailedAnswer.Keep : PackageUpgradeFailedAnswer.Revert),
+                CodeStepsUnavailable = projects => (options.AskWithoutCodeSteps ? AskCodeStepsUnavailable(projects) : null)
+                    ?? (options.UpgradeWithoutCodeSteps ? CodeStepsUnavailableAnswer.UpgradeWithoutCodeSteps : CodeStepsUnavailableAnswer.Stop),
                 RetryUnfinishedUpgrades = options.RetryUnfinishedUpgrade,
+                // A Stride version: plugin upgraders keep their own records
+                UpgradeFromVersions = options.UpgradeFromVersion is { } from ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [Stride.Assets.StridePackageUpgrader.UpgraderName] = from } : null,
             };
 
             // Load (compiling the project assemblies) is the slow phase; forward each message it logs live.
@@ -617,6 +590,40 @@ namespace Stride.AssetCompiler
             {
                 options.Logger.Error($"Could not write the upgrade report [{options.UpgradeReportPath}]", e);
             }
+        }
+
+        // Asks the tool that runs the upgrade, as Game Studio asks the user, whether to keep the files of a failed upgrade: the
+        // question on the output, the answer on the input. Null without an answer, the input closed.
+        private static PackageUpgradeFailedAnswer? AskUpgradeFailed(IReadOnlyList<ProjectUpgradeReport> reports)
+        {
+            var projects = reports.Select(report => new UpgradeFailureQuestion.Project(
+                report.ProjectFullPath.GetFileNameWithoutExtension(),
+                report.Stop is { } stop ? [UpgradeFailureQuestion.Stopped(stop.ToString())]
+                    : report.Upgraders.SelectMany(upgrader => upgrader.Steps).Where(step => step.IsLeftover)
+                        .Select(step => new UpgradeFailureQuestion.Step(step.Status.ToString(), step.Id, step.Title, step.Error))
+                        .ToList())).ToList();
+            Console.Out.WriteLine(UpgradeFailureQuestion.Write(projects));
+            Console.Out.Flush();
+            return Console.In.ReadLine()?.Trim() switch
+            {
+                UpgradeFailureQuestion.Keep => PackageUpgradeFailedAnswer.Keep,
+                UpgradeFailureQuestion.Revert => PackageUpgradeFailedAnswer.Revert,
+                _ => null,
+            };
+        }
+
+        // Asks the tool that runs the upgrade, as Game Studio asks the user, whether to upgrade without their code steps the projects
+        // whose code steps can't run: the question on the output, the answer on the input. Null without an answer, the input closed.
+        private static CodeStepsUnavailableAnswer? AskCodeStepsUnavailable(IReadOnlyList<(UFile Project, UpgradeStop Reason)> projects)
+        {
+            Console.Out.WriteLine(CodeStepsQuestion.Write(projects.Select(x => new CodeStepsQuestion.Project(x.Project.GetFileNameWithoutExtension(), x.Reason.Reason)).ToList()));
+            Console.Out.Flush();
+            return Console.In.ReadLine()?.Trim() switch
+            {
+                CodeStepsQuestion.Upgrade => CodeStepsUnavailableAnswer.UpgradeWithoutCodeSteps,
+                CodeStepsQuestion.Stop => CodeStepsUnavailableAnswer.Stop,
+                _ => null,
+            };
         }
 
         // Puts back every file the last upgrade changed, from the backups the records of the projects name, as Revert in Game
@@ -721,61 +728,23 @@ namespace Stride.AssetCompiler
             logger.Info($"Reconciled {changedCount} asset(s) with their base out of {graphs.Count}.");
         }
 
-        // Re-quotes what the shell stripped, so the printed line can be pasted back: only the value of
-        // an --option=value argument, the whole argument otherwise.
-        private static string QuoteArgument(string argument)
+        // The first line of a build: which Stride compiles which assets, for what
+        private static string DescribeBuild(PackageBuilderOptions options)
         {
-            if (!argument.Contains(' '))
-                return argument;
-
-            var separator = argument.IndexOf('=');
-            if (argument.StartsWith("--", StringComparison.Ordinal) && separator > 2 && argument.AsSpan(0, separator).IndexOf(' ') < 0)
-                return $"{argument[..(separator + 1)]}\"{argument[(separator + 1)..]}\"";
-
-            return $"\"{argument}\"";
+            var project = Path.GetFileNameWithoutExtension(options.PackageManifestFile ?? options.PackageFile);
+            var target = options.Platform.ToString();
+            if (options.ExtraCompileProperties != null && options.ExtraCompileProperties.TryGetValue("StrideGraphicsApi", out var graphicsApi) && !string.IsNullOrEmpty(graphicsApi))
+                target += ", " + graphicsApi;
+            return $"Stride {StrideVersion.NuGetVersion} asset compiler ({DescribeOrigin()}): compiling the assets of {project} for {target}";
         }
 
-        private static string FormatLog(ILogMessage message)
+        // A checkout (a source build, or a game redirected to it) runs the compiler from its build output
+        private static string DescribeOrigin()
         {
-            // Warnings and errors use the canonical MSBuild/VS format, so they are picked up and navigable:
-            //   origin(line,col): category code: text
-            // The origin is only known for asset messages carrying a file. Lower severities are
-            // not parsed by anyone and stay compact: type, elapsed time, text.
-            var builder = new StringBuilder();
-            var assetLogMessage = message as AssetLogMessage;
-            var text = message.Text;
-            if (message.Type >= LogMessageType.Warning)
-            {
-                if (!string.IsNullOrEmpty(assetLogMessage?.File))
-                {
-                    builder.Append(assetLogMessage.File);
-                    if (assetLogMessage.Line > 0 || assetLogMessage.Character > 0)
-                        builder.Append($"({assetLogMessage.Line + 1},{assetLogMessage.Character + 1})");
-                    builder.Append(": ");
-                    text = assetLogMessage.TextWithoutLocation;
-                }
-
-                builder.Append(message.Type == LogMessageType.Warning ? "warning" : "error");
-                if (assetLogMessage != null)
-                    builder.Append(' ').Append(assetLogMessage.Code);
-                builder.Append(": ");
-            }
-            else
-            {
-                builder.Append(message.Type.ToString().ToLowerInvariant()).Append(": ");
-                builder.Append((clock.ElapsedMilliseconds * 0.001).ToString("0.000")).Append("s ");
-            }
-
-            if (showModule && message.Module != null)
-                builder.Append('[').Append(message.Module).Append("] ");
-            builder.Append(text);
-            var exceptionInfo = message.ExceptionInfo;
-            if (exceptionInfo != null)
-            {
-                builder.Append(text?.EndsWith('.') == true ? " Exception: " : ". Exception: ");
-                builder.Append(exceptionInfo);
-            }
-            return builder.ToString();
+            var separator = Path.DirectorySeparatorChar;
+            var directory = AppContext.BaseDirectory;
+            var index = directory.IndexOf($"{separator}sources{separator}assets{separator}Stride.AssetCompiler{separator}bin{separator}", StringComparison.OrdinalIgnoreCase);
+            return index >= 0 ? $"checkout {directory[..index]}" : "NuGet package";
         }
     }
 }

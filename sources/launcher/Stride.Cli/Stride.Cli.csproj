@@ -11,7 +11,7 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>stride</ToolCommandName>
     <PackageId>Stride.Cli</PackageId>
-    <VersionPrefix>1.0.8</VersionPrefix>
+    <VersionPrefix>1.0.11</VersionPrefix>
     <Description>Command-line tool for Stride: install Stride versions and create, build, and manage Stride projects.</Description>
     <PackageTags>stride;gamedev;cli;dotnet-tool</PackageTags>
     <!-- The LibraryImport calls of PackageProcesses. -->
@@ -51,6 +51,11 @@
     <!-- What runs from the packages of a version, which uninstall refuses to delete. -->
     <Compile Include="..\..\shared\PackageProcesses.cs" Link="Shared\PackageProcesses.cs" />
     <Compile Include="..\..\shared\Stride.NuGetResolver\HostInstanceMutex.cs" Link="Shared\HostInstanceMutex.cs" />
+    <!-- The upgrade records of the projects, read without loading them, shared with the Visual Studio extension. -->
+    <Compile Include="..\..\shared\UpgradeRecord.cs" Link="Shared\UpgradeRecord.cs" />
+    <!-- The options that ask the questions of an upgrade, which 'stride upgrade' passes on when the Asset Compiler has them. -->
+    <Compile Include="..\..\shared\UpgradeFailureQuestion.cs" Link="Shared\UpgradeFailureQuestion.cs" />
+    <Compile Include="..\..\shared\CodeStepsQuestion.cs" Link="Shared\CodeStepsQuestion.cs" />
   </ItemGroup>
   <!-- The .NET installs and the launcher tool, shared with the launcher and its bootstrapper: 'stride launcher'. -->
   <Import Project="..\..\shared\Stride.DotNetEnvironment\Stride.DotNetEnvironment.projitems" Label="Shared" />

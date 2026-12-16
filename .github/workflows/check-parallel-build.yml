@@ -6,6 +6,7 @@ on:
       - '.github/workflows/check-parallel-build.yml'
       - 'build/tools/ParallelBuildAuditor/**'
       - 'Stride.slnx'
+      - 'sources/tools/Stride.VisualStudio.slnx'
       - 'sources/**/*.csproj'
       - 'sources/**/*.targets'
       - 'sources/**/*.props'
@@ -17,16 +18,28 @@ on:
     - cron: '17 4 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: read
+  pull-requests: read # changes.yml reads the PR's draft state
+
 jobs:
-  check-parallel-build:
-    # Fork-friendly: PR gated on STRIDE_ENABLE_PUSH_CI, schedule on STRIDE_ENABLE_SCHEDULED_CI.
-    # Upstream stride3d/stride always runs PRs: the repository-name clause also covers fork→upstream
-    # PRs, where base-repo `vars` aren't readable from a fork PR's context.
-    # workflow_dispatch always runs.
+  # main.yml's draft rule, read when the run starts: its `run` output is 'false' on a draft PR without ci-run-on-draft.
+  # Fork-friendly: PR gated on STRIDE_ENABLE_PUSH_CI, schedule on STRIDE_ENABLE_SCHEDULED_CI.
+  # Upstream stride3d/stride always runs PRs: the repository-name clause also covers fork→upstream
+  # PRs, where base-repo `vars` aren't readable from a fork PR's context.
+  # workflow_dispatch always runs.
+  changes:
     if: >
       github.event_name == 'workflow_dispatch'
-      || (github.event_name == 'pull_request' && github.event.pull_request.draft == false && (github.repository == 'stride3d/stride' || vars.STRIDE_ENABLE_PUSH_CI == 'true'))
+      || (github.event_name == 'pull_request' && (github.repository == 'stride3d/stride' || vars.STRIDE_ENABLE_PUSH_CI == 'true'))
       || (github.event_name == 'schedule' && vars.STRIDE_ENABLE_SCHEDULED_CI == 'true')
+    uses: ./.github/workflows/changes.yml
+    with:
+      warnings: false
+
+  check-parallel-build:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     name: Detect property-leak duplicate builds
     runs-on: windows-2025-vs2026
     steps:
@@ -38,46 +51,47 @@ jobs:
         run: dotnet build build\tools\ParallelBuildAuditor\ParallelBuildAuditor.csproj -c Release -nologo -v:m
 
       - name: Build Stride.slnx (capturing binlog)
-        # Continue on build error: even partial binlog data is enough for leak detection
-        # (and Stride.slnx contains native vcxproj projects that may fail under dotnet build).
-        # -check runs the BuildCheck analyzers next to the auditor; their findings are reported, not failing.
-        continue-on-error: true
+        # A failed build fails the job: the audit of a build that stopped early would pass on a part of the solution.
+        # No -check in these builds: BuildCheck can crash MSBuild in the middle of a build (dotnet/msbuild#14644).
         run: |
           dotnet build Stride.slnx `
             -bl:parallel-audit.binlog `
-            -check `
             -nr:false `
             -v:m -p:WarningLevel=0 `
             -p:StrideSkipUnitTests=true `
-            -p:StrideSkipAutoPack=true | Tee-Object build-default.log
+            -p:StrideSkipAutoPack=true
 
       - name: Run ParallelBuildAuditor
         run: dotnet run --project build\tools\ParallelBuildAuditor\ParallelBuildAuditor.csproj -c Release --no-build -- parallel-audit.binlog
 
+      - name: Build Stride.VisualStudio.slnx (capturing binlog)
+        # The solution of the Visual Studio extension, as build-vspackage.yml builds it: the references of the bundled CLI and
+        # those of Stride.VisualStudio.Commands aren't in it, and must build as the same projects.
+        run: |
+          dotnet build sources\tools\Stride.VisualStudio.slnx `
+            -bl:parallel-audit-vs.binlog `
+            -nr:false `
+            -v:m -p:WarningLevel=0 `
+            -p:StrideSkipUnitTests=true `
+            -p:StrideSkipAutoPack=true
+
+      - name: Run ParallelBuildAuditor (Visual Studio extension)
+        run: dotnet run --project build\tools\ParallelBuildAuditor\ParallelBuildAuditor.csproj -c Release --no-build -- parallel-audit-vs.binlog
+
       - name: Build Stride.slnx for every graphics API (capturing binlog)
         # The default build has Direct3D11 only, so it never dispatches the per-API builds: this one does.
-        continue-on-error: true
+        # It also packs, as the package build does, so the audit covers what only packs run: the build of
+        # Stride.Core.Tasks for pack-assets (_StrideBuildPackAssetsTool) and the StrideAutoPackDeploy hook.
         run: |
           dotnet build Stride.slnx `
             -bl:parallel-audit-all.binlog `
-            -check `
             -nr:false `
             -v:m -p:WarningLevel=0 `
             -p:StrideGraphicsApis=All `
-            -p:StrideSkipUnitTests=true `
-            -p:StrideSkipAutoPack=true | Tee-Object build-all.log
+            -p:StrideSkipUnitTests=true
 
       - name: Run ParallelBuildAuditor (every graphics API)
         run: dotnet run --project build\tools\ParallelBuildAuditor\ParallelBuildAuditor.csproj -c Release --no-build -- parallel-audit-all.binlog
-
-      - name: Report BuildCheck findings
-        if: always()
-        run: |
-          $findings = Select-String -Path build-default.log, build-all.log -Pattern 'BC0\d{3}' -ErrorAction SilentlyContinue |
-            ForEach-Object { "$($_.Filename): $($_.Line.Trim())" } | Sort-Object -Unique
-          "### BuildCheck: $(@($findings).Count) findings" >> $env:GITHUB_STEP_SUMMARY
-          if ($findings) { '```' >> $env:GITHUB_STEP_SUMMARY; $findings >> $env:GITHUB_STEP_SUMMARY; '```' >> $env:GITHUB_STEP_SUMMARY }
-          $findings
 
       - name: Upload binlog on failure
         if: failure()

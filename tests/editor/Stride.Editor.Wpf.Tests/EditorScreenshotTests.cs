@@ -46,19 +46,18 @@ public class EditorScreenshotTests
 
     public static IEnumerable<object[]> Fixtures()
     {
-        // (fixtureName, optional template GUID to instantiate and upgrade before opening, timeout-minutes,
-        //  comparison prompt — ScriptEditor ignores the script's literal text (template content can change)
-        //  and only checks it renders as syntax-highlighted C# in the editor theme)
-        yield return new object?[] { "EmptyEditor",   (Guid?)null,                                             3, EditorComparisonPrompt.Default };
-        yield return new object?[] { "TopDownCreate", (Guid?)null,                                             8, EditorComparisonPrompt.Default };
-        yield return new object?[] { "TopDownLoad",   (Guid?)new Guid("A363FBC5-89EF-4E7A-B870-6D070813D034"), 5, EditorComparisonPrompt.Default };
-        yield return new object?[] { "ScriptEditor",  (Guid?)new Guid("81d2adea-37b1-4711-834c-0d73a05c206c"), 6, EditorComparisonPrompt.ScriptEditor };
-        yield return new object?[] { "NewGameEditor", (Guid?)null,                                             5, EditorComparisonPrompt.Default };
+        // (fixtureName, optional template GUID to instantiate and upgrade before opening, timeout-minutes);
+        // the comparison prompt of each fixture is EditorComparisonPrompt.ForFixture, which the vision gate uses too
+        yield return new object?[] { "EmptyEditor",   (Guid?)null,                                             3 };
+        yield return new object?[] { "TopDownCreate", (Guid?)null,                                             8 };
+        yield return new object?[] { "TopDownLoad",   (Guid?)new Guid("A363FBC5-89EF-4E7A-B870-6D070813D034"), 5 };
+        yield return new object?[] { "ScriptEditor",  (Guid?)new Guid("81d2adea-37b1-4711-834c-0d73a05c206c"), 6 };
+        yield return new object?[] { "NewGameEditor", (Guid?)null,                                             5 };
     }
 
     [Theory]
     [MemberData(nameof(Fixtures))]
-    public void Capture(string fixtureName, Guid? templateGuid, int timeoutMin, EditorComparisonPrompt prompt)
+    public void Capture(string fixtureName, Guid? templateGuid, int timeoutMin)
     {
         var worktree = WorktreeRoot();
         var captureRoot = Path.Combine(worktree, "ui-test-out-" + Dpi);
@@ -69,6 +68,10 @@ public class EditorScreenshotTests
         // The games, the runner's settings and its logs: in the checkout (on CI, on its drive), out of git
         var testsDir = Path.Combine(worktree, "bin", "editor-tests");
         var runDir = Path.Combine(testsDir, fixtureName + "-gamestudio");
+        // The NuGet config of the repository's samples: a game written for an older engine restores that release
+        // from nuget.org before its upgrade, and the new build still comes from bin/packages
+        Directory.CreateDirectory(testsDir);
+        File.Copy(Path.Combine(worktree, "samples", "nuget.config"), Path.Combine(testsDir, "nuget.config"), overwrite: true);
 
         var dll = typeof(EditorScreenshotTests).Assembly.Location;
         var exe = ResolveAutoTestingExe(dll, worktree);
@@ -151,7 +154,7 @@ public class EditorScreenshotTests
         // Compare against baselines. Filter to this fixture so the same captureRoot can host
         // multiple fixtures' captures across test invocations.
         var results = ScreenshotComparator.Compare(captureRoot, baselineDir,
-            sampleFilter: fixtureName, defaultPrompt: prompt,
+            sampleFilter: fixtureName, prompt: EditorComparisonPrompt.ForFixture,
             deferWhenVisionUnavailable: true);
         Assert.True(results.Count > 0, $"{fixtureName} has neither captures nor baselines in {Path.Combine(baselineDir, fixtureName)}: nothing was compared");
 

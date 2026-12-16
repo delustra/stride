@@ -15,8 +15,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <StartupObject>Stride.Launcher.Program</StartupObject>
     <DefineConstants>$(DefineConstants);STRIDE_LAUNCHER</DefineConstants>
-    <!-- The nuspec version, with the pre-release suffix (the SDK only appends VersionSuffix when Version is not set) -->
-    <Version>$(StrideLauncherVersion)</Version>
+    <!-- With the pre-release suffix (the SDK only appends VersionSuffix when Version is not set) -->
+    <Version>$(StrideLauncherToolVersion)</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
@@ -32,7 +32,6 @@
     <ToolCommandName>stride-launcher</ToolCommandName>
     <ToolPackageRuntimeIdentifiers>win-x64;win-arm64;linux-x64;osx-arm64</ToolPackageRuntimeIdentifiers>
     <RuntimeIdentifiers>$(ToolPackageRuntimeIdentifiers)</RuntimeIdentifiers>
-    <Version>$(StrideLauncherToolVersion)</Version>
     <!-- The update rules (docs/launcher/self-update.md). 6.x launchers read them too, as on any newer Stride.Launcher: they
          can't swap their files for a tool, so they must reinstall, and with no setup= they skip the package. -->
     <Description>Stride Launcher%0a%0aupdate: reinstall-below=7.0.0</Description>
@@ -70,6 +69,7 @@
     <PackageReference Include="MarkView.Avalonia.Mermaid" />
     <PackageReference Include="MarkView.Avalonia.Svg" />
     <PackageReference Include="MarkView.Avalonia.SyntaxHighlighting" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" />
   </ItemGroup>
 
   <ItemGroup>
@@ -94,6 +94,7 @@
     <Compile Include="..\..\shared\Stride.NuGetResolver\DotNetSdkResolver.cs" Link="Shared\DotNetSdkResolver.cs" />
     <Compile Include="..\..\shared\Stride.NuGetResolver\ProjectVersionReader.cs" Link="Shared\ProjectVersionReader.cs" />
     <Compile Include="..\..\shared\Stride.NuGetResolver\HostInstanceMutex.cs" Link="Shared\HostInstanceMutex.cs" />
+    <Compile Include="..\..\shared\Stride.NuGetResolver\PortableRuntimeIdentifier.cs" Link="Shared\PortableRuntimeIdentifier.cs" />
     <Compile Include="..\..\shared\GameStudioEditor.cs" Link="Shared\GameStudioEditor.cs" />
     <Compile Include="..\..\shared\MacAppBundle.cs" Link="Shared\MacAppBundle.cs" />
     <Compile Include="..\..\shared\MacBundleStart.cs" Link="Shared\MacBundleStart.cs" />

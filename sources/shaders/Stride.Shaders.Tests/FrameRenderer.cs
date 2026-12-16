@@ -10,6 +10,11 @@ public abstract class FrameRenderer(uint width = 800, uint height = 600)
 
     public Dictionary<string, string> Parameters { get; } = new();
 
+    /// <summary>
+    /// The bytes of cbuffers, by name, that a test gives in place of "cbuffer.X" test parameters.
+    /// </summary>
+    public Dictionary<string, byte[]> CBufferContents { get; } = new();
+
     public EffectReflection EffectReflection { get; set; }
 
     public abstract void SetupTest();
@@ -31,11 +36,14 @@ public abstract class FrameRenderer(uint width = 800, uint height = 600)
     /// </summary>
     protected unsafe byte[] BuildCBufferData(string resourceName, string value)
     {
+        if (CBufferContents.TryGetValue(resourceName, out var contents))
+            return contents;
+
         var cbReflection = FindCBuffer(resourceName);
         var cbufferData = new byte[cbReflection.Size];
         foreach (var cbufferParameter in TestHeaderParser.ParseParameters(value))
         {
-            var cbMemberReflection = cbReflection.Members.Single(x => x.KeyInfo.KeyName.EndsWith(cbufferParameter.Key));
+            var cbMemberReflection = cbReflection.Members.Single(x => IsKeyOf(x.KeyInfo.KeyName, cbufferParameter.Key));
 
             fixed (byte* cbufferDataPtr = cbufferData)
             {
@@ -54,14 +62,19 @@ public abstract class FrameRenderer(uint width = 800, uint height = 600)
     }
 
     /// <summary>
-    /// The contents of a "structuredbuffer.X" test parameter: <c>"stride: f0 f1 ..."</c>, the element stride in bytes, then floats in memory order.
+    /// The contents of a "structuredbuffer.X" test parameter: <c>"stride: w0 w1 ..."</c>, the element stride in bytes, then 32-bit words
+    /// in memory order: floats, or uints written with a <c>u</c> suffix (<c>7u</c>).
     /// </summary>
     protected static (int Stride, byte[] Data) ParseStructuredBufferData(string value)
     {
         var colon = value.IndexOf(':');
         var stride = int.Parse(value[..colon], CultureInfo.InvariantCulture);
-        var floats = value[(colon + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(x => float.Parse(x, NumberStyles.Float, CultureInfo.InvariantCulture)).ToArray();
-        return (stride, MemoryMarshal.AsBytes(floats.AsSpan()).ToArray());
+        var words = value[(colon + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Select(x => x.EndsWith('u')
+                ? uint.Parse(x[..^1], NumberStyles.Integer, CultureInfo.InvariantCulture)
+                : BitConverter.SingleToUInt32Bits(float.Parse(x, NumberStyles.Float, CultureInfo.InvariantCulture)))
+            .ToArray();
+        return (stride, MemoryMarshal.AsBytes(words.AsSpan()).ToArray());
     }
 
     /// <summary>
@@ -80,10 +93,15 @@ public abstract class FrameRenderer(uint width = 800, uint height = 600)
             var resourceName = parameter.Key.Substring(dotIndex + 1);
             yield return (FindResourceBinding(resourceName), resourceType, parameter.Value);
         }
+        foreach (var cbufferName in CBufferContents.Keys)
+            yield return (FindResourceBinding(cbufferName), "cbuffer", string.Empty);
     }
 
     protected EffectResourceBindingDescription FindResourceBinding(string resourceName)
-        => EffectReflection.ResourceBindings.Single(x => x.KeyInfo.KeyName.EndsWith(resourceName));
+        => EffectReflection.ResourceBindings.Single(x => IsKeyOf(x.KeyInfo.KeyName, resourceName));
+
+    // A key is named after its shader: "Shader.Member"
+    static bool IsKeyOf(string keyName, string memberName) => keyName == memberName || keyName.EndsWith($".{memberName}", StringComparison.Ordinal);
 
     protected static unsafe void FillData(string value, EffectTypeDescription type, int offset, byte* cbufferDataPtr)
     {
@@ -91,7 +109,13 @@ public abstract class FrameRenderer(uint width = 800, uint height = 600)
         {
             case { Elements: > 1 }:
                 int index = 0;
-                var arrayStride = (type.ElementSize + 15) / 16 * 16;
+                // Each element starts a register; a matrix takes one register per vector (its ElementSize is the size of a component)
+                var arrayStride = type.Class switch
+                {
+                    EffectParameterClass.MatrixRows => 16 * type.RowCount,
+                    EffectParameterClass.MatrixColumns => 16 * type.ColumnCount,
+                    _ => (type.ElementSize + 15) / 16 * 16,
+                };
                 foreach (var elementValue in TestHeaderParser.SplitArgs(value))
                 {
                     FillData(elementValue, type with { Elements = 1 }, offset + arrayStride * index, cbufferDataPtr);
@@ -122,12 +146,15 @@ public abstract class FrameRenderer(uint width = 800, uint height = 600)
                 {
                     if (type.Type == EffectParameterType.Float)
                         *((float*)&cbufferDataPtr[offset + compIndex * sizeof(float)]) = float.Parse(comp, NumberStyles.Float, CultureInfo.InvariantCulture);
-                    else if (type.Type == EffectParameterType.Int)
+                    else if (type.Type is EffectParameterType.Int or EffectParameterType.Bool)
                         *((int*)&cbufferDataPtr[offset + compIndex * sizeof(int)]) = int.Parse(comp, NumberStyles.Integer, CultureInfo.InvariantCulture);
+                    else if (type.Type == EffectParameterType.UInt)
+                        *((uint*)&cbufferDataPtr[offset + compIndex * sizeof(uint)]) = uint.Parse(comp, NumberStyles.Integer, CultureInfo.InvariantCulture);
                     compIndex++;
                 }
                 break;
-            case { Type: EffectParameterType.Int }:
+            // A bool takes 4 bytes in a cbuffer: 0 or 1
+            case { Type: EffectParameterType.Int or EffectParameterType.Bool }:
                 *((int*)&cbufferDataPtr[offset]) = int.Parse(value, NumberStyles.Integer, CultureInfo.InvariantCulture);
                 break;
             case { Type: EffectParameterType.UInt }:

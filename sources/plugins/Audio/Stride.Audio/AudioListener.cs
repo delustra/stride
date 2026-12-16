@@ -17,6 +17,7 @@ namespace Stride.Audio
     public class AudioListener : IDisposable
     {
         public AudioListener(AudioEngine engine)
+            : this()
         {
             if (engine.State == AudioEngineState.Invalidated) return;
 
@@ -33,7 +34,7 @@ namespace Stride.Audio
 #else
             Listener = AudioLayer.ListenerCreate(engine.AudioDevice);
             AudioLayer.ListenerEnable(Listener);
-#endif    
+#endif
         }
 
         /// <summary>
@@ -117,7 +118,7 @@ namespace Stride.Audio
         /// </summary>
         internal AudioLayer.Listener Listener;
 
-        internal Matrix WorldTransform;
+        internal Matrix WorldTransform => AudioTransform.Create(Position, forward, up);
 
         /// <summary>
         /// Disposes the Listener
@@ -132,10 +133,19 @@ namespace Stride.Audio
 #endif
         }
 
+        private (Vector3 Position, Vector3 Forward, Vector3 Up, Vector3 Velocity)? sent;
+
+        /// <summary>
+        /// Whether the audio layer was given the current state of the listener.
+        /// </summary>
+        internal bool IsUpToDate => sent is { } state && state == (Position, forward, up, Velocity);
+
         internal void Update()
         {
             if (Listener.Ptr == IntPtr.Zero) return;
-            AudioLayer.ListenerPush3D(Listener, ref Position, ref forward, ref up, ref Velocity, ref WorldTransform);
+            var worldTransform = WorldTransform;
+            AudioLayer.ListenerPush3D(Listener, ref Position, ref forward, ref up, ref Velocity, ref worldTransform);
+            sent = (Position, forward, up, Velocity);
         }
     }
 }

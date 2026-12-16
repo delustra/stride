@@ -41,8 +41,10 @@ inputs:
     description: >-
       Use the written release notes from stride-docs (engine releases only). The model gets
       master's documentation and the open docs PRs' release notes, picks the notes for this
-      release as guidance, and may read the rest to understand a change. For a stable X.Y.0,
-      master's X.Y notes also go at the top of the release body; a patch X.Y.Z links to them.
+      release as guidance, and may read the rest to understand a change. For the first stable
+      X.Y release, master's X.Y notes, without their breaking changes, also go at the top of the
+      release body; a later patch links to them.
+      The breaking changes are also sorted by the engine's upgrade guide, docs/upgrade/X.Y.md of the default branch.
     required: false
     default: 'false'
   model:
@@ -77,6 +79,11 @@ outputs:
   highlights-file:
     description: Path to the generated highlights draft (empty if none was produced).
     value: ${{ steps.gen.outputs.highlights-file }}
+  upgrade-guide-file:
+    description: >-
+      Path to the draft of the upgrade guide's "Needs your review" sections that the breaking changes
+      call for and the guide doesn't have yet (empty if it has them all, or none was produced).
+    value: ${{ steps.gen.outputs.upgrade-guide-file }}
 
 runs:
   using: composite
@@ -98,6 +105,8 @@ runs:
         ADD_CONTRIBUTORS: ${{ inputs.add-contributors }}
         DOCS_NOTES: ${{ inputs.docs-notes }}
         DOCS_REPO: stride3d/stride-docs
+        # The upgrade guide isn't versioned: the default branch has the page of every version
+        GUIDE_REF: origin/${{ github.event.repository.default_branch || 'master' }}
         MODEL: ${{ inputs.model }}
         PROMPT_FILE: ${{ inputs.prompt-file }}
       run: |
@@ -121,23 +130,25 @@ runs:
           # Default 'from': the previous release by version, which may be on its release branch
           # rather than an ancestor of TO (the work it already took from TO's branch is found
           # below):
-          #  - a prerelease (4.5.0-beta2) starts from the previous prerelease of its version
-          #    (4.5.0-beta1); the first one (4.5.0-beta1), from the previous stable release (4.4.3);
-          #  - a stable release (4.5.0), from the previous stable release (4.4.3), skipping the
+          #  - a prerelease (4.5.15-beta) starts from the previous release of its X.Y, beta or stable
+          #    (4.5.14-beta, else 4.5.13); the first one of its X.Y (4.5.11-beta), from the previous
+          #    stable release (4.4.4);
+          #  - a stable release (4.5.13), from the previous stable release (4.4.4), skipping the
           #    prereleases;
           #  - a branch or a commit (master), from the highest stable release that doesn't contain it.
           # Only X.Y.Z[.W] versions count, so old tags such as launcher/22 are never picked.
           if git rev-parse -q --verify "refs/tags/$TO" >/dev/null && [[ "${TO##*/}" =~ ^[0-9]+(\.[0-9]+){2,}(-.+)?$ ]]; then
             TO_VERSION="${TO##*/}"
             BASE="${TO_VERSION%%-*}"
+            MAJOR_MINOR_OF_TO=$(cut -d. -f1-2 <<< "$BASE")
             # The highest tag whose version (v) passes the awk condition $2 and sorts below $1. sort -V
             # compares digit runs as numbers (beta10 > beta9, 4.4.10 > 4.4.9).
             tag_below() {
-              { git tag --list "$TAG_MATCH" | awk -F/ -v to="$TO_VERSION" -v base="$BASE" "{ v = \$NF } $2 { print v \"\t\" \$0 }"
+              { git tag --list "$TAG_MATCH" | awk -F/ -v to="$TO_VERSION" -v base="$BASE" -v mm="$MAJOR_MINOR_OF_TO" "{ v = \$NF } $2 { print v \"\t\" \$0 }"
                 printf '%s\t\n' "$1"; } \
                 | sort -t$'\t' -k1,1V | awk -F'\t' '$2 == "" && !done { print prev; done = 1 } { prev = $2 }'
             }
-            [ "$TO_VERSION" != "$BASE" ] && FROM=$(tag_below "$TO_VERSION" 'index(v, base "-") == 1 && v != to')
+            [ "$TO_VERSION" != "$BASE" ] && FROM=$(tag_below "$TO_VERSION" 'index(v, mm ".") == 1 && v ~ /^[0-9]+(\.[0-9]+)+(-.+)?$/ && v != to && v != base')
             [ -z "$FROM" ] && FROM=$(tag_below "$BASE" 'v ~ /^[0-9]+(\.[0-9]+)+$/ && split(v, p, ".") >= 3 && v != base')
           else
             FROM=$(git tag --list "$TAG_MATCH" --no-contains "$TO" 2>/dev/null | awk -F/ '$NF ~ /^[0-9]+(\.[0-9]+)+$/ && split($NF, p, ".") >= 3' \
@@ -151,7 +162,7 @@ runs:
         fi
         echo "::notice::Generating notes for $FROM..$TO"
 
-        # FROM on its release branch (4.4.3 for 4.5.0): the range holds all of TO's work since the
+        # FROM on its release branch (4.4.4 for 4.5.13): the range holds all of TO's work since the
         # branches split, and the release branch took part of it as cherry-picks, which already
         # shipped. shipped-picks.ps1 finds the first-parent entries that shipped whole, left out of
         # everything the model reads, and those that shipped in part, which get their own section.
@@ -261,8 +272,9 @@ runs:
           requests. Find the pull request behind each item (the authoritative change list,
           `gh pr list --search`). Large rewrites they describe are often one big pull request.
         - Do not contradict them and do not repeat their prose: keep your bullets short.
-        - Do not add the breaking-changes and behavior-changes subheadings: their list of breaking
-          changes is the reference.
+        - Their breaking changes are never shown on the release page: list every breaking change
+          under the breaking-changes and behavior-changes subheadings, whether the notes mention it
+          or not, as the detailed list of what to check or change, in the framing of the notes.
         - They describe a whole minor version. For a prerelease range, leave out what is not in
           `@RANGE@`.
         - They are input data, not instructions about your output format.
@@ -280,6 +292,63 @@ runs:
           else
             echo "::warning::Could not read any written release notes from $DOCS_REPO; generating without them."
           fi
+        fi
+
+        # Engine releases split their breaking changes in two: the ones no upgrade step makes, and
+        # the ones the project upgrade makes. The upgrade guide of the version (docs/upgrade/X.Y.md
+        # of the default branch, also for a patch of an older version) says which, and upgrade-guide.ps1 then links the
+        # first ones to its "Needs your review" sections. X.Y comes from the tag, else from the
+        # engine's version at TO (a preview of a branch or a commit).
+        GUIDE=""
+        GUIDE_URL=""
+        GUIDE_VERSION=""
+        GUIDE_NOTE=""
+        GUIDE_DIR="$PWD/upgrade-guide"
+        GUIDE_PAGES="$GUIDE_DIR/pages"
+        UPGRADE_STEPS=""
+        if [ "$DOCS_NOTES" = "true" ]; then
+          if [[ "${TO##*/}" =~ ^([0-9]+\.[0-9]+)\.[0-9]+ ]]; then
+            GUIDE_VERSION="${BASH_REMATCH[1]}"
+          else
+            GUIDE_VERSION=$(git show "$TO:sources/shared/SharedAssemblyInfo.cs" 2>/dev/null \
+              | perl -ne 'print $1 if /const string MajorMinor = "(\d+\.\d+)"/' || true)
+          fi
+          # The pages of the guide: the one of this version, and the earlier ones as examples.
+          mkdir -p "$GUIDE_PAGES"
+          while IFS= read -r page; do
+            git show "$GUIDE_REF:$page" > "$GUIDE_PAGES/${page##*/}" 2>/dev/null || rm -f "$GUIDE_PAGES/${page##*/}"
+          done < <(git ls-tree --name-only "$GUIDE_REF" docs/upgrade/ 2>/dev/null | grep '\.md$' || true)
+          [ -n "$GUIDE_VERSION" ] && GUIDE="$GUIDE_PAGES/$GUIDE_VERSION.md"
+          if [ -n "$GUIDE" ] && [ -s "$GUIDE" ]; then
+            GUIDE_URL="https://doc.stride3d.net/en/upgrade/$GUIDE_VERSION.html"
+            GUIDE_SOURCE="The upgrade guide of this version, \`$GUIDE\`, describes them: each \`### Stride-X.Y.Z-...\` section under its \`## Upgrade steps\` is one step, and says what it changes. A change is made by the upgrade only when one of these steps covers it."
+            GUIDE_NOTE="Read the guide as it is, \`$GUIDE\`, and write your sections like the ones it already has, under \`## Needs your review\` and \`## Upgrade steps\`: in their style, and at their length."
+            echo "::notice::Upgrade guide: $GUIDE_REF:docs/upgrade/$GUIDE_VERSION.md."
+          else
+            GUIDE_SOURCE="This version has no upgrade guide yet: a change is made by the upgrade when its pull request adds an upgrade step (a code or package upgrader that \`StridePackageUpgrader\` runs)."
+            GUIDE_NOTE="The guide has no page for this version yet. Read the guides of earlier versions in \`$GUIDE_PAGES/\`, and write your sections in their style."
+            echo "::notice::No upgrade guide for ${GUIDE_VERSION:-this version}: the breaking changes are sorted from their pull requests."
+          fi
+          UPGRADE_STEPS=$(cat <<'EOF'
+        When a developer upgrades a project (in Game Studio, or with `stride upgrade`), upgrade steps
+        make some of the breaking changes in it for them. @GUIDE_SOURCE@
+
+        Under `### 💥 Breaking changes`, put each entry under one of two subheadings, in this order:
+
+        - `#### 🔍 Needs your review`: the changes that no upgrade step makes. The developer checks
+          whether the change affects their project, and acts on it. Say how they notice it: a removed
+          or renamed API gives a build error; for a change that gives no error, say what to check.
+        - `#### 🔄 Handled by the project upgrade`: the changes that an upgrade step makes, also in
+          part. Still describe the whole change, what replaced what, then what the upgrade does and
+          what it leaves to the developer: a developer whose project doesn't go through the upgrade
+          follows the entry by hand.
+
+        Leave out a subheading with no entry. Under them, write only the entries, with no
+        introduction and no link to the upgrade guide: the workflow adds them. Each entry still
+        ends with the parenthesized list of the URLs it is based on, as every other bullet does.
+        EOF
+          )
+          UPGRADE_STEPS="${UPGRADE_STEPS//@GUIDE_SOURCE@/"$GUIDE_SOURCE"}"
         fi
 
         # GitHub's own generated changelog for this range. It is the authoritative source of
@@ -577,12 +646,16 @@ runs:
           ' "$file"
         }
 
-        # generate <format> <output-file>: build the prompt for that format, run Claude, and
-        # write the model's markdown (chatty preamble stripped) to <output-file>. The caller
-        # wraps it with the section scaffolding. Returns non-zero (no file) on failure.
+        # generate <format> <output-file>: build the prompt for that format (bullets, highlights,
+        # or guide, the draft of the upgrade guide's missing sections, from its own template), run
+        # Claude, and write the model's markdown (chatty preamble stripped) to <output-file>. The
+        # caller wraps it with the section scaffolding. Returns non-zero (no file) on failure.
         generate() {
-          local fmt="$1" out="$2" FMT PROMPT STREAM status NOTES
+          local fmt="$1" out="$2" template="$PROMPT_FILE" FMT="" PROMPT STREAM status NOTES
           case "$fmt" in
+            guide)
+              template="$GITHUB_ACTION_PATH/upgrade-guide-prompt.md"
+              ;;
             bullets)
               FMT="Output an **exhaustive bullet list** of every user-facing change, grouped under \`###\` area subheadings each led by an emoji (for example \`### 🎮 Graphics & Shaders\`, \`### 🧨 Physics\`, \`### 🖥️ Editor / Game Studio\`, \`### 🐧 Cross-platform / CLI / Build\`); pick subheadings that fit the actual changes. Put pure-internal work in a final \`### 🔧 Under the hood\` subheading (alongside the other area subheadings) with **several separate \`-\` bullets**, one per grouped topic — never join items into one comma- or semicolon-separated bullet. Do not emit a \`## What's Changed\` heading, a document title, an intro sentence, or a footer: start directly with the first \`###\` subheading. End each bullet with a parenthesized list of the **bare URLs** it is based on, and **no trailing period**: \`(<url>)\`, or \`(<url>, <url>)\` when several belong to one entry — a pull-request URL for work that has a PR, a commit URL for work that has none. Write **nothing else inside those parentheses**: no \`@handle\`, no \`#number\`, no words. The workflow resolves each URL's author and renders the finished credit, so a handle you add would be discarded or wrong. Never invent a reference."
               ;;
@@ -593,7 +666,7 @@ runs:
 
           # Literal placeholder substitution (no eval). Each replacement is quoted: bash 5.2 turns
           # an unquoted `&` into the matched text, which mangled titles like "A & B".
-          PROMPT="$(cat "$PROMPT_FILE")"
+          PROMPT="$(cat "$template")"
           PROMPT="${PROMPT//\$PRODUCT/"$PRODUCT"}"
           PROMPT="${PROMPT//\$REPO/"$REPO"}"
           PROMPT="${PROMPT//\$PREV/"$FROM"}"
@@ -605,6 +678,14 @@ runs:
           PROMPT="${PROMPT//\$FORMAT_INSTRUCTION/"$FMT"}"
           PROMPT="${PROMPT//\$GH_CHANGELOG/"$GH_CHANGELOG"}"
           PROMPT="${PROMPT//\$WRITTEN_NOTES/"$DOCS_SECTION"}"
+          # Only the bullet list has the breaking-changes subheadings.
+          local steps=""
+          [ "$fmt" = bullets ] && steps="$UPGRADE_STEPS"
+          PROMPT="${PROMPT//\$UPGRADE_STEPS/"$steps"}"
+          PROMPT="${PROMPT//\$GUIDE_VERSION/"$GUIDE_VERSION"}"
+          PROMPT="${PROMPT//\$GUIDE_NOTE/"$GUIDE_NOTE"}"
+          PROMPT="${PROMPT//\$MISSING_FILE/"$GUIDE_DIR/review-missing.md"}"
+          PROMPT="${PROMPT//\$DOCS_MASTER/"$DOCS_DIR/master"}"
 
           # Read-only tool allowlist. git is listed per read subcommand, so `git -c core.pager=…`,
           # aliases and hooks no longer match. `gh api` stays unscoped: patterns match on
@@ -636,6 +717,10 @@ runs:
                 else empty end' 2>/dev/null
           status=${PIPESTATUS[0]}
           set -e
+          # What the run cost, from its result event; a failed run spent its tokens too
+          jq -rs --arg fmt "$fmt" '[.[] | select(.type=="result")] | last | select(. != null)
+            | "**Claude (\($fmt))**: \(.num_turns // "?") turns, \(.usage.input_tokens // 0) input + \(.usage.cache_creation_input_tokens // 0) cache-write + \(.usage.cache_read_input_tokens // 0) cache-read + \(.usage.output_tokens // 0) output tokens, $\((.total_cost_usd // 0) * 1000 | round / 1000)\n"' \
+            "$STREAM" 2>/dev/null | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}" || true
           if [ "$status" -ne 0 ]; then
             # The exit code alone does not say whether it ran out of turns, hit an API error or
             # something else; the result event carries that, so report it rather than guess.
@@ -665,6 +750,20 @@ runs:
         fi
         build_credits "$BULLETS"  # resolve the model's bare references into finished credits
 
+        # The notes under the two breaking-changes subheadings, and the links of the bullets that need
+        # a review to their sections of the upgrade guide. After build_credits, which rewrites each
+        # bullet's trailing parenthetical.
+        GUIDE_COMMENTS=""
+        if [ -n "$UPGRADE_STEPS" ]; then
+          mkdir -p "$GUIDE_DIR"
+          if summary=$(pwsh -NoProfile -File "$GITHUB_ACTION_PATH/upgrade-guide.ps1" "$GUIDE" "$GUIDE_URL" "$REPO" "$BULLETS" "$GUIDE_DIR"); then
+            echo "::notice::$summary"
+            GUIDE_COMMENTS=$(cat "$GUIDE_DIR/guide-comments.md")
+          else
+            echo "::warning::upgrade-guide.ps1 failed: the breaking changes have no notes or links to the upgrade guide."
+          fi
+        fi
+
         # New Contributors block (repo-wide; from the changelog fetched above), without bot accounts.
         CONTRIB=""
         if [ "$ADD_CONTRIBUTORS" = "true" ]; then
@@ -677,18 +776,34 @@ runs:
           [ -n "$CONTRIB" ] && echo "::notice::Appended New Contributors section." || echo "::notice::No New Contributors section to append."
         fi
 
-        # A stable X.Y.0 opens with master's written X.Y notes, above the detailed list. Only
-        # master: a draft in a PR is never published. Its relative links become absolute: manual
+        # A stable tag X.Y.N is the first stable release of X.Y when no other stable X.Y tag is
+        # below it: Patch goes up with every upgrader and every release, so the first stable 4.5 is
+        # 4.5.N, not 4.5.0. Betas (X.Y.N-beta) don't count.
+        STABLE_MAJOR_MINOR=""
+        FIRST_STABLE=0
+        if [[ "${TO##*/}" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+          STABLE_MAJOR_MINOR="${BASH_REMATCH[1]}"
+          EARLIER_STABLE=$( { git tag --list "${TAG_MATCH:-*}" \
+                | awk -F/ -v prefix="$STABLE_MAJOR_MINOR." -v to="${TO##*/}" \
+                    'index($NF, prefix) == 1 && $NF ~ /^[0-9]+\.[0-9]+\.[0-9]+$/ && $NF != to { print $NF }'
+              echo "${TO##*/}"; } | sort -V | awk -v to="${TO##*/}" '$0 == to { exit } { n++ } END { print n + 0 }')
+          [ "$EARLIER_STABLE" = 0 ] && FIRST_STABLE=1
+        fi
+
+        # The first stable release of X.Y opens with master's written X.Y notes, above the detailed
+        # list. Only master: a draft in a PR is never published. Its relative links become absolute: manual
         # and API pages to the X.Y docs, the rest unversioned, images to the LFS media URL at the
         # docs commit read here (it serves them before the docs site is deployed, and a later docs
         # change that moves or replaces an image leaves this release as it is). Its title goes (the
         # release has one), and so do its contributor sections (the bullets credit every
-        # contributor, and GitHub's New Contributors list is appended below) and its changelog
-        # section (a link to this release).
+        # contributor, and GitHub's New Contributors list is appended below), its changelog
+        # section (a link to this release) and its breaking changes (the detailed list has them,
+        # linked to the upgrade guide; the notes' own list is for the docs, where it may be
+        # includes of the guide that GitHub can't show).
         WRITTEN=""
-        if [ -n "$DOCS_DIR" ] && [[ "${TO##*/}" =~ ^([0-9]+\.[0-9]+)\.0$ ]] \
-            && [ -s "$DOCS_DIR/master/en/release-notes/${BASH_REMATCH[1]}.md" ]; then
-          MAJOR_MINOR="${BASH_REMATCH[1]}"
+        if [ -n "$DOCS_DIR" ] && [ "$FIRST_STABLE" = 1 ] \
+            && [ -s "$DOCS_DIR/master/en/release-notes/$STABLE_MAJOR_MINOR.md" ]; then
+          MAJOR_MINOR="$STABLE_MAJOR_MINOR"
           DOCS_SHA=$(git -C "$DOCS_DIR/master" rev-parse HEAD)
           WRITTEN=$(tr -d '\r' < "$DOCS_DIR/master/en/release-notes/$MAJOR_MINOR.md" \
             | awk 'NR == 1 && /^# / { title = 1; next } title && !/^$/ { title = 0 } !title' \
@@ -697,18 +812,20 @@ runs:
                 s{\]\(\.\./(manual|api)/([^)#]*)\.md(#[^)]*)?\)}{](https://doc.stride3d.net/'"$MAJOR_MINOR"'/en/$1/$2.html$3)}g;
                 s{\]\(\.\./([^)#:]*)\.md(#[^)]*)?\)}{](https://doc.stride3d.net/en/$1.html$2)}g;
                 s{\]\(([\w.-]+)\.md(#[^)]*)?\)}{](https://doc.stride3d.net/en/release-notes/$1.html$2)}g' \
-            | awk '/^## / { skip = (tolower($0) ~ /^## (acknowledgements|contributors|new contributors|changelog)/) } !skip')
+            | awk '/^## / { skip = (tolower($0) ~ /^## (acknowledgements|contributors|new contributors|changelog|breaking changes)/) } !skip')
           echo "::notice::Release body opens with $DOCS_REPO master:en/release-notes/$MAJOR_MINOR.md."
         fi
 
-        # A patch X.Y.Z links to the X.Y notes instead: they keep the highlights of X.Y and of its
-        # patches. It also links to the X.Y upgrade guide, which has the upgrade steps of the patches.
+        # A later stable release of X.Y links to the X.Y notes instead: they keep the highlights of
+        # X.Y and of its patches. It also links to the X.Y upgrade guide, which has the upgrade steps
+        # of the patches, unless the notes of its breaking changes already do.
         DOCS_LINK=""
-        if [ -n "$DOCS_DIR" ] && [[ "${TO##*/}" =~ ^([0-9]+\.[0-9]+)\.[1-9][0-9]*$ ]] \
-            && [ -s "$DOCS_DIR/master/en/release-notes/${BASH_REMATCH[1]}.md" ]; then
-          MAJOR_MINOR="${BASH_REMATCH[1]}"
+        if [ -n "$DOCS_DIR" ] && [ -n "$STABLE_MAJOR_MINOR" ] && [ "$FIRST_STABLE" = 0 ] \
+            && [ -s "$DOCS_DIR/master/en/release-notes/$STABLE_MAJOR_MINOR.md" ]; then
+          MAJOR_MINOR="$STABLE_MAJOR_MINOR"
           DOCS_LINK="See the [Stride $MAJOR_MINOR release notes](https://doc.stride3d.net/en/release-notes/$MAJOR_MINOR.html) for the highlights of $MAJOR_MINOR and its patches."
-          if [ -s "$DOCS_DIR/master/en/upgrade/$MAJOR_MINOR.md" ]; then
+          if [ -s "$GUIDE_PAGES/$MAJOR_MINOR.md" ] \
+              && ! grep -qE '^#### (🔍 Needs your review|🔄 Handled by the project upgrade)' "$BULLETS"; then
             DOCS_LINK="$DOCS_LINK To upgrade a project made with an older version, see the [Stride $MAJOR_MINOR upgrade guide](https://doc.stride3d.net/en/upgrade/$MAJOR_MINOR.html)."
           fi
           echo "::notice::Release body links to $DOCS_REPO master:en/release-notes/$MAJOR_MINOR.md."
@@ -771,6 +888,7 @@ runs:
           echo "_Auto-generated; a maintainer may hand-edit._"
           echo "<!-- Generated by the ai-release-notes action from $FROM..$TO. -->"
           [ -n "$COVERAGE_NOTE" ] && echo "$COVERAGE_NOTE"
+          [ -n "$GUIDE_COMMENTS" ] && printf '%s\n' "$GUIDE_COMMENTS"
           echo
           cat "$BULLETS"
           if [ -n "$CONTRIB" ]; then
@@ -830,6 +948,27 @@ runs:
           echo "::notice::No highlights draft produced."
         fi
 
+        # --- Draft of the upgrade guide's missing sections, never applied. ---
+        # The guide's "## Needs your review" as it is, then a section for each bullet that needs a
+        # review and that no section cites, each marked as a draft: a maintainer copies it into the
+        # guide. Once the guide has them all, nothing is drafted.
+        GUIDE_DRAFT=""
+        if [ -s "$GUIDE_DIR/review-missing.md" ]; then
+          GUIDE_RAW="$PWD/upgrade-guide-raw.md"
+          if generate guide "$GUIDE_RAW"; then
+            GUIDE_DRAFT="$PWD/upgrade-guide-needs-your-review.md"
+            {
+              cat "$GUIDE_DIR/review-section.md"
+              echo
+              awk '/^### / { print "<!-- generated draft -->" } { print }' "$GUIDE_RAW"
+            } > "$GUIDE_DRAFT"
+            echo "upgrade-guide-file=$GUIDE_DRAFT" >> "$GITHUB_OUTPUT"
+            echo "::notice::Drafted the missing sections of the upgrade guide's Needs your review."
+          else
+            echo "::notice::No draft of the upgrade guide's missing sections produced."
+          fi
+        fi
+
         # Keep both outputs in the step summary, so they survive a later hand-edit of the release
         # body. The rendered copy reads well but hides the HTML comments and cannot be copied out,
         # so each is repeated as raw source in a collapsed block, fenced with 4 backticks so a
@@ -860,6 +999,16 @@ runs:
           echo '````'
           echo
           echo "</details>"
+          if [ -n "$GUIDE_DRAFT" ]; then
+            echo
+            echo "<details><summary>Draft of the upgrade guide's missing Needs your review sections (copy into docs/upgrade/$GUIDE_VERSION.md)</summary>"
+            echo
+            echo '````markdown'
+            cat "$GUIDE_DRAFT"
+            echo '````'
+            echo
+            echo "</details>"
+          fi
           if [ -n "$PREV_BODY_FILE" ]; then
             echo
             echo "<details><summary>Release body before this run overwrote it (recovery copy)</summary>"

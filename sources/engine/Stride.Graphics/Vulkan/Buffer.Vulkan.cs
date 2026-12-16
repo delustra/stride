@@ -139,7 +139,7 @@ namespace Stride.Graphics
                     NativeBuffer = free.Buffer;
                     NativeMemory = free.Memory;
                     NativeBufferView = free.View;
-                    CopyFenceValue = null;
+                    WriteSyncPoint = default;
                     needsNewAllocation = false;
                 }
                 else
@@ -296,7 +296,7 @@ namespace Stride.Graphics
             NativeAllocationCount++;
 
             // Create buffer
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateBuffer(GraphicsDevice.NativeDevice, &createInfo, null, out NativeBuffer));
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateBuffer(&createInfo, null, out NativeBuffer));
             SetDebugName();
 
             // Allocate memory
@@ -307,13 +307,13 @@ namespace Stride.Graphics
                 IsHostVisibleHeap = true;
             }
 
-            GraphicsDevice.NativeDeviceApi.vkGetBufferMemoryRequirements(GraphicsDevice.NativeDevice, NativeBuffer, out var memoryRequirements);
+            GraphicsDevice.NativeDeviceApi.vkGetBufferMemoryRequirements(NativeBuffer, out var memoryRequirements);
 
             AllocateMemory(memoryProperties, memoryRequirements);
 
             if (NativeMemory != VkDeviceMemory.Null)
             {
-                GraphicsDevice.NativeDeviceApi.vkBindBufferMemory(GraphicsDevice.NativeDevice, NativeBuffer, NativeMemory, 0);
+                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkBindBufferMemory(NativeBuffer, NativeMemory, 0));
             }
 
             // Without data or a clear, the contents stay undefined and nothing is submitted
@@ -331,9 +331,9 @@ namespace Stride.Graphics
                     if (Usage == GraphicsResourceUsage.Dynamic)
                     {
                         void* uploadMemory;
-                        GraphicsDevice.NativeDeviceApi.vkMapMemory(GraphicsDevice.NativeDevice, NativeMemory, 0, (ulong) SizeInBytes, VkMemoryMapFlags.None, &uploadMemory);
+                        GraphicsDevice.NativeDeviceApi.vkMapMemory(NativeMemory, 0, (ulong) SizeInBytes, VkMemoryMapFlags.None, &uploadMemory);
                         MemoryUtilities.CopyWithAlignmentFallback(uploadMemory, (void*) dataPointer, (uint) SizeInBytes);
-                        GraphicsDevice.NativeDeviceApi.vkUnmapMemory(GraphicsDevice.NativeDevice, NativeMemory);
+                        GraphicsDevice.NativeDeviceApi.vkUnmapMemory(NativeMemory);
                     }
                     else
                     {
@@ -366,22 +366,16 @@ namespace Stride.Graphics
                 PipelineBarriers.Record(GraphicsDevice.NativeDeviceApi, commandBuffer, bufferBarriers: [
                     PipelineBarriers.BufferBarrier(NativeBuffer, VkPipelineStageFlags.Transfer, VkAccessFlags.TransferWrite, dstStages, NativeAccessMask)]);
 
-                // Close and submit
-                GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkEndCommandBuffer(commandBuffer));
-
-                var copyFenceValue = GraphicsDevice.ExecuteAndWaitCopyQueueGPU(commandBuffer);
-                GraphicsDevice.NativeCopyCommandPools.Value.RecycleObject(GraphicsDevice.CopyFence.NextFenceValue, commandBuffer);
+                var copySyncPoint = GraphicsDevice.ExecuteAndWaitCopyQueueGPU(commandBuffer, this);
+                GraphicsDevice.NativeCopyCommandPools.Value.RecycleObject(copySyncPoint.Value, commandBuffer);
 
                 // Done writing the upload buffer: a replaced one is collected only once the GPU is done with it
                 if (uploadLease != null)
                     GraphicsDevice.ReleaseUploadBuffer(uploadLease);
-
-                // Make sure any subsequent CPU access (i.e. MapSubresource) will wait for copy command list to be finished
-                CopyFenceValue = copyFenceValue;
             }
             else
             {
-                CopyFenceValue = null;
+                WriteSyncPoint = default;
             }
 
             if (SizeInBytes > 0)
@@ -420,34 +414,8 @@ namespace Stride.Graphics
                 //view = (Description.BufferFlags & BufferFlags.RawBuffer) != 0 ? VkBufferViewType.Raw : VkBufferViewType.Formatted,
             };
 
-            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateBufferView(GraphicsDevice.NativeDevice, &createInfo, allocator: null, out var bufferView));
+            GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkCreateBufferView(&createInfo, allocator: null, out var bufferView));
             return bufferView;
-        }
-
-        private void InitCountAndViewFormat(out int count, ref PixelFormat viewFormat)
-        {
-            if (Description.StructureByteStride == 0)
-            {
-                // TODO: The way to calculate the count is not always correct depending on the ViewFlags...etc.
-                if ((ViewFlags & BufferFlags.RawBuffer) != 0)
-                {
-                    count = Description.SizeInBytes / sizeof(int);
-                }
-                else if ((ViewFlags & BufferFlags.ShaderResource) != 0)
-                {
-                    count = Description.SizeInBytes / viewFormat.SizeInBytes;
-                }
-                else
-                {
-                    count = 0;
-                }
-            }
-            else
-            {
-                // For structured buffer
-                count = Description.SizeInBytes / Description.StructureByteStride;
-                viewFormat = PixelFormat.None;
-            }
         }
     }
 }

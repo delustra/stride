@@ -13,6 +13,7 @@ using System.Xml;
 using System.Xml.Linq;
 using Stride.Assets.Templates;
 using Stride.Core;
+using Stride.Core.Assets.Templates;
 using Stride.Core.Diagnostics;
 using Stride.Core.Yaml;
 using Stride.Core.Yaml.Serialization;
@@ -191,7 +192,7 @@ Cache/
 
         // Asset packs (!TemplateAssetPack) are content drops, not projects — they take a reduced
         // pipeline: stage Assets/ + Resources/, emit an item-template template.json, done.
-        if (Sdtpl?.Type == SdtplMetadata.TemplateType.AssetPack)
+        if (Sdtpl?.Type == TemplateType.AssetPack)
             return RunAssetPack(sdtplPath, logger);
 
         // Stage: recursively mirror input → output. Clean output first to avoid leftover files
@@ -254,7 +255,7 @@ Cache/
         // platforms parameter at instantiation. No-op when the flag isn't set.
         InjectMissingPlatforms(logger);
 
-        if (Sdtpl?.Type == SdtplMetadata.TemplateType.Sample)
+        if (Sdtpl?.Type == TemplateType.Sample)
         {
             GenerateSlnx(logger);
             GenerateGitignoreIfMissing(logger);
@@ -560,12 +561,12 @@ Cache/
     }
 
     // PackageUpgrader.UpgradeRecordItem and StridePackageUpgrader.UpgraderName: this tool doesn't reference Stride.Assets
-    private const string UpgradeRecordItem = "StridePackageUpgradeRecord";
+    private const string UpgradeRecordItem = "StrideUpgradeRecord";
     private const string StrideUpgraderName = "Stride";
 
     /// <summary>
     /// Records in every staged <c>.csproj</c> the Stride version its content is written for, in its
-    /// <c>StridePackageUpgradeRecord</c> item of the Stride upgrader: the version of its engine references before the
+    /// <c>StrideUpgradeRecord</c> item of the Stride upgrader: the version of its engine references before the
     /// engine-version stamp (<c>$EngineVersion$</c> is the engine being packed), or, in a project that gets Stride through a
     /// project reference, the version of the template's other projects. A sample stamped to a newer engine thus keeps the
     /// version it went through the upgrade to, as an upgrade records the version it moved a project to.
@@ -825,11 +826,12 @@ Cache/
         var upgrade = $"Run 'Stride.AssetCompiler upgrade \"{Path.ChangeExtension(packProjectPath, ".sdpkg")}\" --resave-all' on the pack";
         var advice = new AssetPackPlacement.RefusalAdvice($"{upgrade}, so that its paths are all tagged.", $"{upgrade}, or change the folders of the sample.");
         var copied = 0;
+        // The staged project is a copy that the build just made, so no file the user edited can be in the way.
         AssetPackPlacement.AddAsync(staging =>
         {
             copied = CopyContentSubdir(packDirectory, staging, "Assets") + CopyContentSubdir(packDirectory, staging, "Resources");
             return Task.CompletedTask;
-        }, Path.GetFileName(packDirectory), folders, advice).GetAwaiter().GetResult();
+        }, Path.GetFileName(packDirectory), folders, replace: true, advice).GetAwaiter().GetResult();
 
         foreach (var resource in resources)
             InlinedResources.Add(Path.GetFullPath(Path.Combine(folders.Resources!, resource)));
@@ -1525,7 +1527,7 @@ Cache/
         var displayName = JsonEscape(Sdtpl?.Name ?? shortName);
         var description = JsonEscape(Sdtpl?.Description ?? string.Empty);
         var defaultName = JsonEscape(Sdtpl?.DefaultOutputName ?? "MyGame");
-        var type = Sdtpl?.Type == SdtplMetadata.TemplateType.Sample ? "solution" : "project";
+        var type = Sdtpl?.Type == TemplateType.Sample ? "solution" : "project";
         // Classifications: split "Samples/Graphics" into ["Samples", "Graphics"]; falls back to
         // a flat ["Stride", "Game"] tag when no Group is declared.
         var classifications = Sdtpl?.Group is { Length: > 0 } g

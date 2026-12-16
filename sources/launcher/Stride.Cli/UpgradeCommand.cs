@@ -2,6 +2,7 @@
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 using System.CommandLine;
 using System.CommandLine.Completions;
+using Stride;
 using Stride.Core;
 using Stride.Core.Assets;
 using Stride.Cli.Core;
@@ -20,6 +21,10 @@ internal static class UpgradeCommand
         };
         var versionOptions = new CliVersion.Options($"Stride version to upgrade to (4.4.0 or newer), installed first when it isn't; {CliVersion.Options.LineHelp}. Defaults to the newest installed release (nightlies: project upgrades might not be fully tested).");
         var revert = new Option<bool>("--revert") { Description = "Put back every file the last upgrade changed, in every project, as it was before it, and don't upgrade: for an upgrade that left items to do by hand, whose records name its backup. The files as they are now are kept in a reverted folder of the backup. It runs the Asset Compiler of the project's version, the one that made the upgrade (Stride 4.5 and newer)." };
+        // Its own option, not one passed on: a tool such as the Visual Studio extension passes it whatever the version, and
+        // only an Asset Compiler that has it gets it
+        var askOnFailure = new Option<bool>(UpgradeFailureQuestion.Option) { Description = "After a failed step, ask on the output whether to keep the files or put them back, and read the answer on the input, keep or revert, when the Asset Compiler of the version can: see its option of that name. With an older one, the files are put back, or kept with --keep-partial." };
+        var askWithoutCodeSteps = new Option<bool>(CodeStepsQuestion.Option) { Description = "When the code steps of a project can't run, ask on the output whether to upgrade it without them, and read the answer on the input, upgrade or stop, when the Asset Compiler of the version can: see its option of that name. With an older one, the upgrade of the project stops." };
 
         // The path argument is asked for the completions of the word being typed, also of an option: those of the Asset
         // Compiler it would run.
@@ -37,6 +42,8 @@ internal static class UpgradeCommand
         command.Arguments.Add(path);
         versionOptions.AddTo(command);
         command.Options.Add(revert);
+        command.Options.Add(askOnFailure);
+        command.Options.Add(askWithoutCodeSteps);
         command.TreatUnmatchedTokensAsErrors = false;
         command.SetAction(async (parseResult, cancellationToken) =>
         {
@@ -57,6 +64,7 @@ internal static class UpgradeCommand
             List<string> passedOn;
             var filter = versionOptions.Filter(parseResult);
             var onTarget = false;
+            IReadOnlyList<UpgradeOption>? compilerOptions = null;
             if (revertUpgrade)
             {
                 // The Asset Compiler of the version the last upgrade went to reads its records: the path first. It refuses
@@ -115,7 +123,7 @@ internal static class UpgradeCommand
                 if (await LocateOrInstallCompiler(manager, target, filter, cancellationToken) is not { } located)
                     return 1;
                 compiler = located;
-                var compilerOptions = AssetCompilerOptions.Read(compiler);
+                compilerOptions = AssetCompilerOptions.Read(compiler);
                 (var explicitInput, passedOn) = SplitPath(tokens, compilerOptions);
                 if (FindInput(manager, explicitInput, compilerOptions is null ? OptionBefore(tokens, explicitInput) : null) is not { } found)
                     return 1;
@@ -126,10 +134,15 @@ internal static class UpgradeCommand
                 // the current version can't always be determined.
                 PackageVersion? current = null;
                 try { current = manager.ResolveVersion(null, Path.GetDirectoryName(Path.GetFullPath(input))!); } catch { /* current unknown; proceed */ }
-                onTarget = current is not null && target.CompareTo(current) == 0;
+                // References raised by hand above the version the last upgrade recorded (a NuGet update), or an upgrade asked from
+                // a version (--from), are upgraded although the packages are on the target
+                var record = current is not null ? StrideVersionManager.FindOldestUpgradeRecord(Path.GetDirectoryName(Path.GetFullPath(input))!) : null;
+                var raisedByHand = passedOn.Contains("--from") || passedOn.Any(x => x.StartsWith("--from=", StringComparison.Ordinal))
+                    || (record is not null && record.Version < current!.Version);
+                onTarget = current is not null && target.CompareTo(current) == 0 && !raisedByHand;
                 if (current is not null && (target.CompareTo(current) < 0 || onTarget && passedOn.Count == 0))
                 {
-                    Console.WriteLine(AlreadyOn(current, target));
+                    Console.WriteLine(AlreadyOn(current, target, record));
                     return 0;
                 }
             }
@@ -141,6 +154,10 @@ internal static class UpgradeCommand
                     args.Add("--revert");
                 if (onTarget)
                     args.Add("--unfinished-only");
+                if (Asks(UpgradeFailureQuestion.Option, parseResult.GetValue(askOnFailure), compilerOptions))
+                    args.Add(UpgradeFailureQuestion.Option);
+                if (Asks(CodeStepsQuestion.Option, parseResult.GetValue(askWithoutCodeSteps), compilerOptions))
+                    args.Add(CodeStepsQuestion.Option);
                 args.AddRange(passedOn);
             }
             else
@@ -172,6 +189,11 @@ internal static class UpgradeCommand
 
         return command;
     }
+
+    // Whether the Asset Compiler gets the option that asks a question: asked for, and listed among its options, which are read for
+    // an upgrade only (a revert asks nothing)
+    internal static bool Asks(string question, bool asked, IReadOnlyList<UpgradeOption>? compilerOptions)
+        => asked && compilerOptions?.Any(option => option.Names.Contains(question)) == true;
 
     // The path among the tokens left over: the first that is neither an option nor the value of one (--report out.md). The
     // others are passed on in their order. Without the options of the compiler, a value is after = only.
@@ -281,8 +303,12 @@ internal static class UpgradeCommand
             Console.WriteLine($"  {string.Join(", ", option.Names),-16}{option.Description}");
     }
 
-    private static string AlreadyOn(PackageVersion current, PackageVersion target)
-        => $"Project is already on Stride {current}; nothing to upgrade (requested {target}).";
+    // With references raised by hand above the target and an upgrade record below them, going back below them is safe
+    internal static string AlreadyOn(PackageVersion current, PackageVersion target, PackageVersion? record = null)
+        => record is not null && record.Version < current.Version && target.CompareTo(current) < 0
+            ? $"The project's Stride package references were raised by hand to {current}, above the requested {target}, and its Stride upgrade record says {record}: no upgrade ran past {record}. "
+              + $"To use {current}, run 'stride upgrade --version {current}'. To stay on {target}, put its Stride package references back to {target} or lower, then run 'stride upgrade' again."
+            : $"Project is already on Stride {current}; nothing to upgrade (requested {target}).";
 
     private static string RevertUnsupported(PackageVersion version)
         => $"The project is on Stride {version}, whose Asset Compiler can't revert an upgrade: --revert reverts an upgrade to a newer version, made with a backup. When the upgrade has a backup folder, copy its files back by hand.";

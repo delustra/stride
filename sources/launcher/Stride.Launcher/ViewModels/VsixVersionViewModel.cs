@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net) and Silicon Studio Corp. (https://www.siliconstudio.co.jp)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using Stride.Core;
 using Stride.Core.CodeEditorSupport.VisualStudio;
 using Stride.Core.Extensions;
 using Stride.Core.Packages;
@@ -54,6 +55,21 @@ public sealed class VsixVersionViewModel : PackageVersionViewModel
     /// </summary>
     public ICommandBase ExecuteActionCommand { get; }
 
+    /// <summary>
+    /// Gets whether this is the extension of an older Visual Studio, for older Stride projects.
+    /// </summary>
+    public bool IsLegacy => vsixSupportedVsVersion == NugetStore.VsixSupportedVsVersion.VS2022;
+
+    /// <summary>
+    /// Gets whether a Visual Studio this extension installs on is installed.
+    /// </summary>
+    public bool IsVisualStudioInstalled => VisualStudioVersions.AvailableInstances.Any(ide => InstallsOn(vsixSupportedVsVersion, ide.InstallationVersion));
+
+    /// <summary>
+    /// Gets the link to download Visual Studio, for when <see cref="IsVisualStudioInstalled"/> is false.
+    /// </summary>
+    public string VisualStudioDownloadText => string.Format(Strings.VisualStudioDownloadPage, VisualStudioVersion, MinimumVisualStudioVersion);
+
     /// <inheritdoc/>
     protected override string InstallErrorMessage => Strings.ErrorInstallingVSIX;
 
@@ -71,7 +87,9 @@ public sealed class VsixVersionViewModel : PackageVersionViewModel
     protected override void UpdateStatus()
     {
         base.UpdateStatus();
-        var newStatus = Strings.VSIXVerbReinstall;
+        // No package for this Visual Studio, installed or on the feeds: one not published yet
+        var isAvailable = LocalPackage is not null || ServerPackage is not null;
+        var newStatus = isAvailable ? Strings.VSIXVerbReinstall : Strings.VSIXNotAvailable;
         if (CanBeDownloaded)
         {
             newStatus = LocalPackage is null ? Strings.VSIXVerbInstall : Strings.VSIXVerbUpdate;
@@ -79,29 +97,52 @@ public sealed class VsixVersionViewModel : PackageVersionViewModel
         }
 
         // Enable the control only if there is an eligible package for the VS extension, and a Visual Studio to install it in.
-        ExecuteActionCommand.IsEnabled = IsVisualStudioInstalled && (LocalPackage is not null || ServerPackage is not null);
-        SetStatus(newStatus, isAction: true);
+        ExecuteActionCommand.IsEnabled = IsVisualStudioInstalled && isAvailable;
+        SetStatus(newStatus, isAction: isAvailable);
     }
 
-    // Checked for 2019 only (version 16)
-    private bool IsVisualStudioInstalled => vsixSupportedVsVersion != NugetStore.VsixSupportedVsVersion.VS2019
-        || VisualStudioVersions.AvailableInstances.Any(ide => ide.InstallationVersion?.Major == 16);
+    /// <summary>
+    /// Whether the extension for <paramref name="vsVersion"/> installs on a Visual Studio of <paramref name="installationVersion"/>.
+    /// </summary>
+    internal static bool InstallsOn(NugetStore.VsixSupportedVsVersion vsVersion, Version? installationVersion) => vsVersion switch
+    {
+        NugetStore.VsixSupportedVsVersion.VS2022 => installationVersion?.Major == 17,
+        NugetStore.VsixSupportedVsVersion.VS2026 => installationVersion is not null && installationVersion >= VisualStudioVersions.StrideExtensionMinimumVersion,
+        _ => false,
+    };
+
+    /// <summary>
+    /// Whether <paramref name="version"/> of the package is one for <paramref name="vsVersion"/>. A pre-release belongs to
+    /// the line of its version: 4.4.0-beta1 is a package for Visual Studio 2026, as 4.4.0 is.
+    /// </summary>
+    internal static bool IsFor(NugetStore.VsixSupportedVsVersion vsVersion, PackageVersion version)
+    {
+        var (minVersion, maxVersion) = NugetStore.VsixPackageVersions[vsVersion];
+        return version.Version >= minVersion.Version && version.Version < maxVersion.Version;
+    }
 
     private string VisualStudioVersion => vsixSupportedVsVersion switch
     {
-        NugetStore.VsixSupportedVsVersion.VS2019 => "2019",
-        NugetStore.VsixSupportedVsVersion.VS2022AndNext => "2022+",
+        NugetStore.VsixSupportedVsVersion.VS2022 => "2022",
+        NugetStore.VsixSupportedVsVersion.VS2026 => "2026",
         _ => "",
+    };
+
+    private string MinimumVisualStudioVersion => vsixSupportedVsVersion switch
+    {
+        NugetStore.VsixSupportedVsVersion.VS2022 => "17.0",
+        _ => VisualStudioVersions.StrideExtensionMinimumVersion.ToString(),
     };
 
     /// <param name="status">An action verb (Install, Update...), or a status (Checking...).</param>
     private void SetStatus(string status, bool isAction)
     {
-        // Short, as the buttons are side by side: the tooltip says it in full
+        // Short: the tooltip says it in full, and the badge of the legacy extension says what it is
         Status = $"VS {VisualStudioVersion}: {status}";
         ToolTip = !isAction ? null
-            : IsVisualStudioInstalled ? string.Format(Strings.ToolTipVisualStudioExtension, status, VisualStudioVersion)
-            : string.Format(Strings.ToolTipVisualStudioNotInstalled, VisualStudioVersion);
+            : !IsVisualStudioInstalled ? string.Format(Strings.ToolTipVisualStudioNotInstalled, VisualStudioVersion, MinimumVisualStudioVersion)
+            : IsLegacy ? string.Format(Strings.ToolTipVisualStudioLegacyExtension, status, VisualStudioVersion)
+            : string.Format(Strings.ToolTipVisualStudioExtension, status, VisualStudioVersion);
     }
 
     /// <inheritdoc/>
@@ -124,12 +165,8 @@ public sealed class VsixVersionViewModel : PackageVersionViewModel
     /// <inheritdoc/>
     protected override async Task UpdateVersionsFromStore(Action<int, int>? unusedPackagesProgress = null)
     {
-        var versionRange = Store.VsixVersionToStrideRelease[vsixSupportedVsVersion];
-        var minVersion = versionRange.MinVersion;
-        var maxVersion = versionRange.MaxVersion;
-
-        LocalPackage = await Launcher.RunLockTask(() => Store.GetLocalPackages(packageId).Where(package => package.Version >= minVersion && package.Version < maxVersion).OrderByDescending(p => p.Version).FirstOrDefault());
-        ServerPackage = await Launcher.RunLockTask(() => Store.FindSourcePackagesById(packageId, CancellationToken.None).Result.Where(package => package.Version >= minVersion && package.Version < maxVersion).OrderByDescending(p => p.Version).FirstOrDefault());
+        LocalPackage = await Launcher.RunLockTask(() => Store.GetLocalPackages(packageId).Where(package => IsFor(vsixSupportedVsVersion, package.Version)).OrderByDescending(p => p.Version).FirstOrDefault());
+        ServerPackage = await Launcher.RunLockTask(() => Store.FindSourcePackagesById(packageId, CancellationToken.None).Result.Where(package => IsFor(vsixSupportedVsVersion, package.Version)).OrderByDescending(p => p.Version).FirstOrDefault());
     }
 
     public async Task ExecuteAction()

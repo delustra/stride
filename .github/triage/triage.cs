@@ -60,7 +60,7 @@ try
         default:
             Console.Error.WriteLine("""
                 Usage: dotnet run triage.cs -- <command> [--dry-run] [--no-ai | --claude-cli] [--repo owner/name] [--actor login]
-                  pr <N>             area and type labels (once, if none), then status labels
+                  pr <N>             area, type and CI suite labels (once, if none), then status labels
                   status [<N>]       status labels of one PR, or of all open PRs
                   issue <N>          labels, missing-info check and possible duplicates of a new issue
                   issue-update <N>   removes needs-info when the reporter (--actor) added what was missing
@@ -79,6 +79,8 @@ try
 }
 finally
 {
+    if (Ai.Usage is { } usage)
+        Run.Log(usage);
     Run.Flush();
 }
 return Run.Failed ? 1 : 0;
@@ -175,22 +177,26 @@ sealed class Triage(GitHub github, Config config)
 
     async Task Labels(Pr pr)
     {
-        var (add, _) = await PlanLabels(pr);
+        var (add, suites, _) = await PlanLabels(pr, suites: true);
         await AddLabels(pr.Number, add, $"#{pr.Number} {pr.Title}");
+        await AddLabels(pr.Number, suites, $"#{pr.Number} CI suites", startsWorkflows: true);
     }
 
     bool HasArea(IEnumerable<string> labels) => labels.Any(x => x.StartsWith("area-", StringComparison.Ordinal));
     bool HasPrType(IEnumerable<string> labels) => labels.Any(x => config.PrTypes.Contains(x) || x == "new-feature");
     bool HasIssueType(IEnumerable<string> labels) => labels.Any(config.IssueTypes.Contains);
 
-    // The labels to add to a PR, and Claude's reason
-    async Task<(List<string> Add, string Reason)> PlanLabels(Pr pr)
+    // The labels to add to a PR, the CI suite labels to add when `suites`, and Claude's reason
+    async Task<(List<string> Add, List<string> Suites, string Reason)> PlanLabels(Pr pr, bool suites)
     {
         var hasArea = HasArea(pr.Labels);
         var hasType = HasPrType(pr.Labels);
-        if (hasArea && hasType)
-            return ([], "already has an area and a type");
+        // Once someone added or removed a suite label, the suites are theirs to pick
+        var pickSuites = suites && !pr.Labels.Concat(pr.LabelsRemoved).Any(config.SuiteLabels.Contains);
+        if (hasArea && hasType && !pickSuites)
+            return ([], [], "already has an area and a type");
         var reason = "";
+        var suiteLabels = new List<string>();
 
         var files = await github.PullRequestFiles(pr.Number);
         var pathAreas = Areas(files);
@@ -229,6 +235,7 @@ sealed class Triage(GitHub github, Config config)
                 ["behavioral_change"] = new JsonObject { ["type"] = "boolean" },
                 ["performance"] = new JsonObject { ["type"] = "boolean" },
                 ["platforms"] = EnumArray(config.Platforms),
+                ["suites"] = EnumArray(config.SuiteLabels),
                 ["reason"] = new JsonObject { ["type"] = "string" },
             });
             var aiAreas = Strings(result["areas"]).Where(config.AreaLabels.Contains).Distinct().Take(3).ToList();
@@ -239,6 +246,8 @@ sealed class Triage(GitHub github, Config config)
             if (result["behavioral_change"]?.GetValue<bool>() == true) flags.Add("behavioral-change");
             if (result["performance"]?.GetValue<bool>() == true) flags.Add("performance");
             flags.AddRange(Strings(result["platforms"]).Where(config.Platforms.Contains).Distinct());
+            if (pickSuites)
+                suiteLabels.AddRange(Strings(result["suites"]).Where(config.SuiteLabels.Contains).Distinct());
             reason = (string?)result["reason"] ?? "";
             Run.Log($"#{pr.Number}: Claude: {reason}{Answer(result)}");
         }
@@ -247,7 +256,7 @@ sealed class Triage(GitHub github, Config config)
         if (!hasArea) add.AddRange(areas);
         if (!hasType && type != null) add.Add(type);
         add.AddRange(flags.Where(x => !pr.Labels.Contains(x)));
-        return ([.. add.Distinct()], reason);
+        return ([.. add.Distinct()], suiteLabels, reason);
     }
 
     List<(string Area, double Share)> Areas(List<PrFile> files)
@@ -613,7 +622,8 @@ sealed class Triage(GitHub github, Config config)
         foreach (var pr in (await github.OpenPullRequests()).Where(x => !x.IsDraft && !(HasArea(x.Labels) && HasPrType(x.Labels))))
             work.Add(("pr", pr.Number, async () =>
             {
-                var (add, reason) = await PlanLabels(pr);
+                // No suite labels: each would start a CI run on an old PR
+                var (add, _, reason) = await PlanLabels(pr, suites: false);
                 return Planned("pr", pr.Number, pr.Title, add, reason);
             }));
         foreach (var issue in (await github.OpenIssues()).Where(x => !x.AuthorIsBot && !x.Labels.Contains("triage-digest") && !(HasArea(x.Labels) && HasIssueType(x.Labels))))
@@ -768,13 +778,16 @@ sealed class Triage(GitHub github, Config config)
 
     // Helpers
 
-    async Task AddLabels(int number, List<string> labels, string what)
+    // startsWorkflows: the labels' `labeled` events must start workflows (the CI suite labels)
+    async Task AddLabels(int number, List<string> labels, string what, bool startsWorkflows = false)
     {
         labels = [.. labels.Distinct()];
         if (labels.Count == 0)
             return;
         await EnsureLabels(labels);
-        await Write($"{what}: add {string.Join(", ", labels.Select(x => $"`{x}`"))}", () => github.AddLabels(number, labels));
+        if (startsWorkflows && !github.StartsWorkflows)
+            Run.Log($"#{number}: no SUITE_LABELS_TOKEN, so these labels start their suites only at the PR's next push.");
+        await Write($"{what}: add {string.Join(", ", labels.Select(x => $"`{x}`"))}", () => github.AddLabels(number, labels, startsWorkflows));
     }
 
     // Creates the labels this workflow owns when the repo does not have them yet. Other labels (areas, types) must exist.
@@ -822,6 +835,42 @@ static class Ai
 
     public static string Missing => Run.NoAi ? "--no-ai" : "no ANTHROPIC_API_KEY and no --claude-cli";
 
+    // Dollars per million input and output tokens, for the estimated cost of the API calls
+    static readonly Dictionary<string, (decimal Input, decimal Output)> Prices = new()
+    {
+        ["claude-opus-5-5"] = (4m, 20m),
+        ["claude-sonnet-5-5"] = (2m, 10m),
+        ["claude-haiku-5-5"] = (0.10m, 0.50m),
+    };
+    static readonly Lock usageLock = new();
+    static int calls;
+    static long inputTokens, outputTokens;
+    static decimal cost;
+    static bool costUnknown;
+
+    // The Claude calls of this run, for the summary; null when there was none
+    public static string? Usage
+    {
+        get
+        {
+            lock (usageLock)
+                return calls == 0 ? null : FormattableString.Invariant(
+                    $"**Claude**: {calls} call(s), {inputTokens} input + {outputTokens} output tokens, {(costUnknown ? "at least" : "estimated")} ${cost:F3}");
+        }
+    }
+
+    static void AddUsage(long input, long output, decimal? callCost)
+    {
+        lock (usageLock)
+        {
+            calls++;
+            inputTokens += input;
+            outputTokens += output;
+            cost += callCost ?? 0;
+            costUnknown |= callCost == null;
+        }
+    }
+
     // One call with a structured output: the answer can only hold the values the schema allows
     public static async Task<JsonNode> Classify(Config config, string prompt, string input, JsonObject properties)
     {
@@ -851,6 +900,8 @@ static class Ai
             },
             Messages = [new() { Role = Role.User, Content = input }],
         });
+        AddUsage(response.Usage.InputTokens, response.Usage.OutputTokens,
+            Prices.TryGetValue(config.Model, out var price) ? (response.Usage.InputTokens * price.Input + response.Usage.OutputTokens * price.Output) / 1_000_000m : null);
         if (response.StopReason != "end_turn")
             throw new InvalidOperationException($"Claude stopped with `{response.StopReason}`.");
         var text = string.Concat(response.Content.Select(x => x.Value).OfType<BetaTextBlock>().Select(x => x.Text));
@@ -874,6 +925,12 @@ static class Ai
         var error = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
         var result = JsonNode.Parse(await output is { Length: > 0 } text ? text : "{}");
+        // The CLI gives the cost of the call itself; it caches its prompts, so most input tokens are cache tokens
+        if (result?["usage"] is JsonNode usage)
+        {
+            var allInput = ((long?)usage["input_tokens"] ?? 0) + ((long?)usage["cache_creation_input_tokens"] ?? 0) + ((long?)usage["cache_read_input_tokens"] ?? 0);
+            AddUsage(allInput, (long?)usage["output_tokens"] ?? 0, (decimal?)result["total_cost_usd"]);
+        }
         if (process.ExitCode != 0 || (bool?)result?["is_error"] == true || result?["structured_output"] is not JsonNode answer)
             throw new InvalidOperationException($"claude failed ({process.ExitCode}): {(string?)result?["subtype"]} {(string?)result?["result"]} {(await error).Trim()}");
         return answer.DeepClone();
@@ -887,7 +944,7 @@ sealed class Config
     public required double AreaShare;
     public required bool NudgeReviewers, NudgeAuthors, NudgeConflicts, Digest;
     public required string DigestMentionTeam;
-    public required HashSet<string> ReviewerAssociations, ReviewerBots, NoNudgeAuthors, PrTypes, IssueTypes, Platforms, CompanionAreas, ClaudeOnlyAreas;
+    public required HashSet<string> ReviewerAssociations, ReviewerBots, NoNudgeAuthors, PrTypes, IssueTypes, Platforms, SuiteLabels, CompanionAreas, ClaudeOnlyAreas;
     public required Dictionary<string, LabelSpec> StatusLabels, OtherLabels;
     public required List<(Regex Pattern, string? Area)> Areas;
     // Areas no path shows (the plugin system is spread over several folders) are Claude's choice only
@@ -919,6 +976,7 @@ sealed class Config
             PrTypes = Set(json["prTypes"]),
             IssueTypes = Set(json["issueTypes"]),
             Platforms = Set(json["platforms"]),
+            SuiteLabels = Set(json["suiteLabels"]),
             CompanionAreas = Set(json["companionAreas"]),
             ClaudeOnlyAreas = Set(json["claudeOnlyAreas"]),
             StatusLabels = Labels(json["statusLabels"]),
@@ -941,7 +999,7 @@ sealed record Pr(
     int Number, string Title, string Body, string Author, bool AuthorIsBot, string AuthorAssociation, string Base, string Head, bool IsDraft, string Mergeable,
     string? ReviewDecision, string? Ci, bool CiNeedsApproval, List<string> Labels, List<string> Assignees, List<string> ReviewRequests, List<string> TeamReviewRequests,
     List<Review> Reviews, List<Comment> Comments, List<Comment> BotComments, List<LabelEvent> LabelEvents, Dictionary<string, DateTimeOffset> LabelAdded,
-    DateTimeOffset CreatedAt, DateTimeOffset ReadyAt, DateTimeOffset LastPush, DateTimeOffset? LastForcePush)
+    HashSet<string> LabelsRemoved, DateTimeOffset CreatedAt, DateTimeOffset ReadyAt, DateTimeOffset LastPush, DateTimeOffset? LastForcePush)
 {
     // Pushes, comments and review thread replies of the author (a reply in a review thread is a review on GitHub)
     public DateTimeOffset LastAuthorActivity => Max(LastPush, CreatedAt,
@@ -975,22 +1033,38 @@ sealed class GitHub
         labelEvents: timelineItems(last: 20, itemTypes: [LABELED_EVENT]) {
           nodes { ... on LabeledEvent { createdAt label { name } actor { login __typename } } }
         }
+        unlabelEvents: timelineItems(last: 20, itemTypes: [UNLABELED_EVENT]) {
+          nodes { ... on UnlabeledEvent { label { name } } }
+        }
         """;
 
     readonly string owner, name;
-    readonly HttpClient http;
+    // Labels set with the workflow's GITHUB_TOKEN start no workflow. The CI suite labels must start PR Label Suites,
+    // so they are set with SUITE_LABELS_TOKEN (the Stride Bot app's) when there is one.
+    readonly HttpClient http, suiteHttp;
 
     public string Repo => $"{owner}/{name}";
+
+    // False in GitHub Actions without SUITE_LABELS_TOKEN. Local runs use the gh login, a person's token.
+    public bool StartsWorkflows { get; }
 
     public GitHub(string repo)
     {
         (owner, name) = (repo.Split('/')[0], repo.Split('/')[1]);
-        var token = Environment.GetEnvironmentVariable("GH_TOKEN") ?? Environment.GetEnvironmentVariable("GITHUB_TOKEN") ?? GhAuthToken();
-        http = new HttpClient { BaseAddress = new Uri("https://api.github.com/") };
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        http.DefaultRequestHeaders.UserAgent.ParseAdd("stride-triage");
-        http.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-        http.DefaultRequestHeaders.Add("X-GitHub-Api-Version", "2022-11-28");
+        http = Client(Environment.GetEnvironmentVariable("GH_TOKEN") ?? Environment.GetEnvironmentVariable("GITHUB_TOKEN") ?? GhAuthToken());
+        var suiteToken = Environment.GetEnvironmentVariable("SUITE_LABELS_TOKEN");
+        suiteHttp = suiteToken is { Length: > 0 } ? Client(suiteToken) : http;
+        StartsWorkflows = suiteToken is { Length: > 0 } || Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true";
+    }
+
+    static HttpClient Client(string token)
+    {
+        var client = new HttpClient { BaseAddress = new Uri("https://api.github.com/") };
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("stride-triage");
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        client.DefaultRequestHeaders.Add("X-GitHub-Api-Version", "2022-11-28");
+        return client;
     }
 
     // Local runs use the gh CLI login
@@ -1105,6 +1179,7 @@ sealed class GitHub
             ReviewRequests: [.. requested.Where(x => (string?)x["__typename"] == "User").Select(x => (string)x["login"]!)],
             TeamReviewRequests: [.. requested.Where(x => (string?)x["__typename"] == "Team").Select(x => (string)x["slug"]!)],
             Reviews: reviews, Comments: comments, BotComments: botComments, LabelEvents: labelEvents, LabelAdded: labelAdded,
+            LabelsRemoved: [.. node["unlabelEvents"]!["nodes"]!.AsArray().Select(x => (string?)x?["label"]?["name"]).OfType<string>()],
             CreatedAt: createdAt, ReadyAt: readyAt, LastPush: lastPush, LastForcePush: lastForcePush);
     }
 
@@ -1323,7 +1398,8 @@ sealed class GitHub
     }
 
     public Task CreateLabel(string label, string color, string description) => Rest(HttpMethod.Post, $"repos/{owner}/{name}/labels", new { name = label, color, description });
-    public Task AddLabels(int number, List<string> labels) => Rest(HttpMethod.Post, $"repos/{owner}/{name}/issues/{number}/labels", new { labels });
+    public Task AddLabels(int number, List<string> labels, bool startsWorkflows = false) =>
+        Rest(HttpMethod.Post, $"repos/{owner}/{name}/issues/{number}/labels", new { labels }, startsWorkflows ? suiteHttp : http);
     public Task RemoveLabel(int number, string label) => Rest(HttpMethod.Delete, $"repos/{owner}/{name}/issues/{number}/labels/{Uri.EscapeDataString(label)}");
     public Task Comment(int number, string body) => Rest(HttpMethod.Post, $"repos/{owner}/{name}/issues/{number}/comments", new { body });
     public Task CreateIssue(string title, string body, List<string> labels) => Rest(HttpMethod.Post, $"repos/{owner}/{name}/issues", new { title, body, labels });
@@ -1337,14 +1413,14 @@ sealed class GitHub
         return result["data"]!;
     }
 
-    async Task<JsonNode?> Rest(HttpMethod method, string path, object? body = null)
+    async Task<JsonNode?> Rest(HttpMethod method, string path, object? body = null, HttpClient? client = null)
     {
         for (var attempt = 0; ; attempt++)
         {
             using var request = new HttpRequestMessage(method, path);
             if (body != null)
                 request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
-            using var response = await http.SendAsync(request);
+            using var response = await (client ?? http).SendAsync(request);
             // Rate limited (the search API allows 30 calls a minute): wait for the reset, then try again
             if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests && attempt < 3
                 && response.Headers.TryGetValues("x-ratelimit-remaining", out var remaining) && remaining.First() == "0"

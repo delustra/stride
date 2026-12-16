@@ -456,6 +456,15 @@ namespace Stride.Launcher.Assets.Localization {
         }
 
         /// <summary>
+        ///   Looks up a localized string similar to LEGACY.
+        /// </summary>
+        public static string BadgeLegacy {
+            get {
+                return ResourceManager.GetString("BadgeLegacy", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   Looks up a localized string similar to LOCAL.
         /// </summary>
         public static string BadgeLocal {
@@ -648,6 +657,15 @@ namespace Stride.Launcher.Assets.Localization {
         public static string ToolUpdateTryAgain {
             get {
                 return ResourceManager.GetString("ToolUpdateTryAgain", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Downloading version {0} of the launcher….
+        /// </summary>
+        public static string ToolUpdateDownloading {
+            get {
+                return ResourceManager.GetString("ToolUpdateDownloading", resourceCulture);
             }
         }
 
@@ -1307,7 +1325,16 @@ namespace Stride.Launcher.Assets.Localization {
         }
 
         /// <summary>
-        ///   Looks up a localized string similar to Visual Studio {0} isn&apos;t installed.
+        ///   Looks up a localized string similar to {0} the Visual Studio {1} extension, for Stride 4.3 and older.
+        /// </summary>
+        public static string ToolTipVisualStudioLegacyExtension {
+            get {
+                return ResourceManager.GetString("ToolTipVisualStudioLegacyExtension", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Visual Studio {0} ({1} or later) isn&apos;t installed.
         /// </summary>
         public static string ToolTipVisualStudioNotInstalled {
             get {
@@ -1361,7 +1388,7 @@ namespace Stride.Launcher.Assets.Localization {
         }
         
         /// <summary>
-        ///   Looks up a localized string similar to An installed Visual Studio is required, which can be found here.
+        ///   Looks up a localized string similar to Visual Studio {0} ({1} or later) is required, click here to download it.
         /// </summary>
         public static string VisualStudioDownloadPage {
             get {
@@ -1377,7 +1404,7 @@ namespace Stride.Launcher.Assets.Localization {
                 return ResourceManager.GetString("VisualStudioExtension", resourceCulture);
             }
         }
-        
+
         /// <summary>
         ///   Looks up a localized string similar to A problem has occurred during the installation of Visual Studio plugin. Check that you have at least one of the compatible version of Visual Studio installed (2012, 2013 or 2015)..
         /// </summary>
@@ -1396,6 +1423,15 @@ namespace Stride.Launcher.Assets.Localization {
             }
         }
         
+        /// <summary>
+        ///   Looks up a localized string similar to Not available yet.
+        /// </summary>
+        public static string VSIXNotAvailable {
+            get {
+                return ResourceManager.GetString("VSIXNotAvailable", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   Looks up a localized string similar to Install.
         /// </summary>

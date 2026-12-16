@@ -10,12 +10,12 @@ using Stride.Core.Annotations;
 using Stride.Core.Diagnostics;
 using Stride.Core.Mathematics;
 using Stride.Core.Storage;
+using Stride.Engine;
 using Stride.Graphics;
 using Stride.Rendering.Images;
 using Stride.Rendering.Lights;
 using Stride.Rendering.Shadows;
 using Stride.Rendering.SubsurfaceScattering;
-using Stride.VirtualReality;
 
 namespace Stride.Rendering.Compositing
 {
@@ -34,8 +34,22 @@ namespace Stride.Rendering.Compositing
         private IShadowMapRenderer shadowMapRenderer;
         private Texture depthStencilROCached;
         private MultisampleCount actualMultisampleCount = MultisampleCount.None;
-        private PixelFormat depthStencilFormat = DepthBufferFormat;
-        private VRDeviceSystem vrSystem;
+        private readonly HashSet<(MultisampleCount Requested, PixelFormat DepthFormat)> loggedFallbacks = [];
+
+        // The multisample count and depth format of the view being drawn, taken from the output its stages were collected with
+        private MultisampleCount drawMultisampleCount = MultisampleCount.None;
+        private PixelFormat drawDepthStencilFormat = DepthBufferFormat;
+
+        // True when viewDepthStencil holds the resolved depth of the multisampled depth buffer, for the current view
+        private bool msaaDepthResolved;
+
+        // True while nothing has written the multisampled depth buffer since it was resolved into viewDepthStencil
+        private bool msaaResolvedDepthIsCurrent;
+
+        // The provider initialized for the frames drawn so far, the eye views and the scaler of the mirror
+        private VirtualRealityProvider activeVirtualReality;
+        private readonly RenderView[] eyeViews = [new RenderView(), new RenderView()];
+        private readonly ImageScaler mirrorScaler = new ImageScaler();
 
         private readonly Logger logger = GlobalLogger.GetLogger(nameof(ForwardRenderer));
 
@@ -90,9 +104,13 @@ namespace Stride.Rendering.Compositing
         public LightShafts LightShafts { get; set; }
 
         /// <summary>
-        /// Virtual Reality related settings
+        /// Renders the camera in virtual reality, one view per eye in one frame. Null draws the camera's view.
         /// </summary>
-        public VRRendererSettings VRSettings { get; set; } = new VRRendererSettings();
+        /// <userdoc>
+        /// Renders the camera to a VR headset. Needs the Stride.VirtualReality package.
+        /// </userdoc>
+        [DefaultValue(null)]
+        public VirtualRealityProvider VirtualReality { get; set; }
 
         /// <summary>
         /// Separable subsurface scattering effect
@@ -100,9 +118,15 @@ namespace Stride.Rendering.Compositing
         public SubsurfaceScatteringBlur SubsurfaceScatteringBlurEffect { get; set; }
 
         /// <summary>
-        /// The level of multi-sampling
+        /// The level of multi-sampling. A change applies from the next frame.
         /// </summary>
         public MultisampleCount MSAALevel { get; set; } = MultisampleCount.None;
+
+        /// <summary>
+        /// Gets the number of samples of the last view collected, after <see cref="MSAALevel"/> is clamped to what the device supports.
+        /// </summary>
+        [DataMemberIgnore]
+        public MultisampleCount ActualMultisampleCount => actualMultisampleCount;
 
         /// <summary>
         /// MSAA Resolver is used to resolve multi-sampled render targets into normal render targets
@@ -132,94 +156,51 @@ namespace Stride.Rendering.Compositing
             base.InitializeCore();
 
             shadowMapRenderer = Context.RenderSystem.RenderFeatures.OfType<MeshRenderFeature>().FirstOrDefault()?.RenderFeatures.OfType<ForwardLightingRenderFeature>().FirstOrDefault()?.ShadowMapRenderer;
+        }
 
-            if (MSAALevel != MultisampleCount.None)
+        // Clamps MSAALevel to what the device supports for the depth format of a view.
+        private MultisampleCount ClampMultisampleCount(PixelFormat depthFormat)
+        {
+            if (MSAALevel == MultisampleCount.None)
+                return MultisampleCount.None;
+
+            var colorMax = GraphicsDevice.Features[PixelFormat.R16G16B16A16_Float].MultisampleCountMax;
+            var depthMax = GraphicsDevice.Features[depthFormat].MultisampleCountMax;
+
+            var count = (MultisampleCount)Math.Min((int)MSAALevel, (int)colorMax);
+            count = (MultisampleCount)Math.Min((int)count, (int)depthMax);
+
+            // Direct3D has MSAA support starting from version 11 because it requires multisample depth
+            // buffers as shader resource views.
+            var hasMultisampleDepthAsSRV = GraphicsDevice.Features.HasMultiSampleDepthAsSRV;
+            if (!hasMultisampleDepthAsSRV)
+                count = MultisampleCount.None;
+
+            if (count != MSAALevel && loggedFallbacks.Add((MSAALevel, depthFormat)))
             {
-                var colorMax = GraphicsDevice.Features[PixelFormat.R16G16B16A16_Float].MultisampleCountMax;
-                var depthMax = GraphicsDevice.Features[DepthBufferFormat].MultisampleCountMax;
+                var because =
+                    !hasMultisampleDepthAsSRV
+                        ? "this device cannot read a multisampled depth buffer as a shader resource"
+                    : depthMax < MSAALevel
+                        ? $"this device supports at most {(int) depthMax} samples for {depthFormat}"
+                        : $"this device supports at most {(int) colorMax} samples for {PixelFormat.R16G16B16A16_Float}";
 
-                actualMultisampleCount = (MultisampleCount)Math.Min((int)MSAALevel, (int)colorMax);
-                actualMultisampleCount = (MultisampleCount)Math.Min((int)actualMultisampleCount, (int)depthMax);
-
-                // Direct3D has MSAA support starting from version 11 because it requires multisample depth
-                // buffers as shader resource views.
-                var hasMultisampleDepthAsSRV = GraphicsDevice.Features.HasMultiSampleDepthAsSRV;
-                if (!hasMultisampleDepthAsSRV)
-                    actualMultisampleCount = MultisampleCount.None;
-
-                if (actualMultisampleCount != MSAALevel)
-                {
-                    var because =
-                        !hasMultisampleDepthAsSRV
-                            ? "this device cannot read a multisampled depth buffer as a shader resource"
-                        : depthMax < MSAALevel
-                            ? $"this device supports at most {(int) depthMax} samples for {DepthBufferFormat}"
-                            : $"this device supports at most {(int) colorMax} samples for {PixelFormat.R16G16B16A16_Float}";
-
-                    logger.Warning($"Multisample count of {(int) MSAALevel} samples not available, because " +
-                                   $"{because}. Falling back to {(int) actualMultisampleCount} samples.");
-                }
+                logger.Warning($"Multisample count of {(int) MSAALevel} samples not available, because " +
+                               $"{because}. Falling back to {(int) count} samples.");
             }
 
-            var camera = Context.GetCurrentCamera();
+            return count;
+        }
 
-            vrSystem = Services.GetService<VRDeviceSystem>();
-            if (vrSystem != null)
-            {
-                if (VRSettings.Enabled)
-                {
-                    var requiredDescs = VRSettings.RequiredApis.ToArray();
-                    vrSystem.PreferredApis = requiredDescs.Select(x => x.Api).Distinct().ToArray();
+        // Initializes the provider for the first frame it is set for, and destroys the one it replaces
+        private void UpdateVirtualReality(RenderContext context, CameraComponent camera)
+        {
+            if (VirtualReality == activeVirtualReality)
+                return;
 
-                    // remove VR API duplicates and keep first desired config only
-                    var preferredScalings = new Dictionary<VRApi, float>();
-                    foreach (var desc in requiredDescs)
-                    {
-                        if (!preferredScalings.ContainsKey(desc.Api))
-                            preferredScalings[desc.Api] = desc.ResolutionScale;
-                    }
-                    vrSystem.PreferredScalings = preferredScalings;
-
-                    vrSystem.RequireMirror = VRSettings.CopyMirror;
-                    vrSystem.MirrorWidth = GraphicsDevice.Presenter.BackBuffer.Width;
-                    vrSystem.MirrorHeight = GraphicsDevice.Presenter.BackBuffer.Height;
-                    vrSystem.RequestPassthrough = VRSettings.RequestPassthrough;
-
-                    vrSystem.Enabled = true; //careful this will trigger the whole chain of initialization!
-                    vrSystem.Visible = true;
-
-                    VRSettings.VRDevice = vrSystem.Device;
-
-                    vrSystem.PreviousUseCustomProjectionMatrix = camera.UseCustomProjectionMatrix;
-                    vrSystem.PreviousUseCustomViewMatrix = camera.UseCustomViewMatrix;
-                    vrSystem.PreviousCameraProjection = camera.ProjectionMatrix;
-
-                    if (VRSettings.VRDevice.SupportsOverlays)
-                    {
-                        foreach (var overlay in VRSettings.Overlays)
-                        {
-                            if (overlay != null && overlay.Texture != null)
-                            {
-                                overlay.Overlay = VRSettings.VRDevice.CreateOverlay(overlay.Texture.Width, overlay.Texture.Height, overlay.Texture.MipLevelCount, (int)overlay.Texture.MultisampleCount);
-                            }
-                        }
-                    }
-                }
-                else
-                {
-                    vrSystem.Enabled = false;
-                    vrSystem.Visible = false;
-
-                    VRSettings.VRDevice = null;
-
-                    if (vrSystem.Device != null) //we had a device before so we know we need to restore the camera
-                    {
-                        camera.UseCustomViewMatrix = vrSystem.PreviousUseCustomViewMatrix;
-                        camera.UseCustomProjectionMatrix = vrSystem.PreviousUseCustomProjectionMatrix;
-                        camera.ProjectionMatrix = vrSystem.PreviousCameraProjection;
-                    }
-                }
-            }
+            activeVirtualReality?.Destroy();
+            activeVirtualReality = VirtualReality;
+            activeVirtualReality?.Initialize(context, camera);
         }
 
         protected virtual void CollectStages(RenderContext context)
@@ -238,7 +219,7 @@ namespace Stride.Rendering.Compositing
 
             if (GBufferRenderStage != null && LightProbes)
             {
-                GBufferRenderStage.Output = new RenderOutputDescription(PixelFormat.None, context.RenderOutput.DepthStencilFormat);
+                GBufferRenderStage.Output = new RenderOutputDescription(PixelFormat.None, context.RenderOutput.DepthStencilFormat, context.RenderOutput.MultisampleCount);
             }
         }
 
@@ -293,7 +274,7 @@ namespace Stride.Rendering.Compositing
             }
         }
 
-        protected override unsafe void CollectCore(RenderContext context)
+        protected override void CollectCore(RenderContext context)
         {
             using var _ = Profiler.Begin(CollectCoreKey);
 
@@ -302,6 +283,12 @@ namespace Stride.Rendering.Compositing
             if (context.RenderView == null)
                 throw new NullReferenceException(nameof(context.RenderView) + " is null. Please make sure you have your camera correctly set.");
 
+            UpdateVirtualReality(context, camera);
+            var virtualReality = activeVirtualReality;
+            var viewCount = virtualReality?.ViewCount ?? 0;
+            if (viewCount != 0 && viewCount != 2)
+                throw new NotSupportedException($"A {nameof(ForwardRenderer)} draws one view, or two in virtual reality, not the {viewCount} views its {nameof(VirtualReality)} gives.");
+
             // Setup pixel formats for RenderStage
             using (context.SaveRenderOutputAndRestore())
             {
@@ -309,48 +296,30 @@ namespace Stride.Rendering.Compositing
                 shadowMapRenderer?.RenderViewsWithShadows.Add(context.RenderView);
 
                 // The pipelines must match the depth buffer that is bound when drawing
-                depthStencilFormat = context.RenderOutput.DepthStencilFormat;
+                var depthStencilFormat = context.RenderOutput.DepthStencilFormat;
                 if (depthStencilFormat == PixelFormat.None)
                     depthStencilFormat = DepthBufferFormat;
+
+                actualMultisampleCount = ClampMultisampleCount(depthStencilFormat);
 
                 context.RenderOutput = new RenderOutputDescription(PostEffects != null ? PixelFormat.R16G16B16A16_Float : context.RenderOutput.RenderTargetFormat0, depthStencilFormat, actualMultisampleCount);
 
                 CollectStages(context);
 
-                if (VRSettings.Enabled && VRSettings.VRDevice != null)
+                if (viewCount == 2)
                 {
-                    Vector3 cameraPos, cameraScale;
-                    Matrix cameraRot;
-
-                    if (!vrSystem.PreviousUseCustomViewMatrix)
-                    {
-                        camera.Entity.Transform.WorldMatrix.Decompose(out cameraScale, out cameraRot, out cameraPos);
-                    }
-                    else
-                    {
-                        camera.ViewMatrix.Decompose(out cameraScale, out cameraRot, out cameraPos);
-                        cameraRot.Transpose();
-                        Vector3.Negate(ref cameraPos, out cameraPos);
-                        Vector3.TransformCoordinate(ref cameraPos, ref cameraRot, out cameraPos);
-                    }
-
-                    if (VRSettings.IgnoreCameraRotation)
-                    {
-                        cameraRot = Matrix.Identity;
-                    }
-
                     // Compute both view and projection matrices
-                    Matrix* viewMatrices = stackalloc Matrix[2];
-                    Matrix* projectionMatrices = stackalloc Matrix[2];
-                    for (var i = 0; i < 2; ++i)
-                        VRSettings.VRDevice.ReadEyeParameters(i == 0 ? Eyes.Left : Eyes.Right, camera.NearClipPlane, camera.FarClipPlane, ref cameraPos, ref cameraRot, VRSettings.IgnoreDeviceRotation, VRSettings.IgnoreDevicePosition, out viewMatrices[i], out projectionMatrices[i]);
+                    Span<Matrix> viewMatrices = stackalloc Matrix[2];
+                    Span<Matrix> projectionMatrices = stackalloc Matrix[2];
+                    virtualReality.ComputeViews(context, camera, viewMatrices, projectionMatrices);
+                    var frameSize = virtualReality.FrameSize;
 
-                    // if the VRDevice disagreed with the near and far plane, we must re-discover them and follow:
+                    // if the device disagreed with the near and far plane, we must re-discover them and follow:
                     var near = projectionMatrices[0].M43 / projectionMatrices[0].M33;
                     var far = near * (-projectionMatrices[0].M33 / (-projectionMatrices[0].M33 - 1));
                     if (Math.Abs(near - camera.NearClipPlane) > 1e-8f)
                         camera.NearClipPlane = near;
-                    if (Math.Abs(near - camera.FarClipPlane) > 1e-8f)
+                    if (Math.Abs(far - camera.FarClipPlane) > 1e-8f)
                         camera.FarClipPlane = far;
 
                     // Compute a view matrix and projection matrix that cover both eyes for shadow map and culling
@@ -366,12 +335,12 @@ namespace Stride.Rendering.Compositing
 
                     for (var i = 0; i < 2; i++)
                     {
-                        using (context.PushRenderViewAndRestore(VRSettings.RenderViews[i]))
+                        using (context.PushRenderViewAndRestore(eyeViews[i]))
                         using (context.SaveViewportAndRestore())
                         {
                             context.RenderSystem.Views.Add(context.RenderView);
                             context.RenderView.LightingView = commonView;
-                            context.ViewportState.Viewport0 = new Viewport(0, 0, VRSettings.VRDevice.ActualRenderFrameSize.Width / 2.0f, VRSettings.VRDevice.ActualRenderFrameSize.Height);
+                            context.ViewportState.Viewport0 = new Viewport(0, 0, frameSize.Width / 2.0f, frameSize.Height);
 
                             //change camera params for eye
                             camera.ViewMatrix = viewMatrices[i];
@@ -391,20 +360,6 @@ namespace Stride.Rendering.Compositing
                             LightShafts?.Collect(context);
 
                             PostEffects?.Collect(context);
-                        }
-                    }
-
-                    if (VRSettings.VRDevice.SupportsOverlays)
-                    {
-                        foreach (var overlay in VRSettings.Overlays)
-                        {
-                            if (overlay != null && overlay.Texture != null)
-                            {
-                                overlay.Overlay.Position = overlay.LocalPosition;
-                                overlay.Overlay.Rotation = overlay.LocalRotation;
-                                overlay.Overlay.SurfaceSize = overlay.SurfaceSize;
-                                overlay.Overlay.FollowHeadRotation = overlay.FollowsHeadRotation;
-                            }
                         }
                     }
                 }
@@ -488,14 +443,18 @@ namespace Stride.Rendering.Compositing
                 MSAAResolver.Resolve(drawContext, input, output);
             }
 
-            // Resolve depth buffer
+            // Resolve depth buffer, unless the depth resolved to be sampled is still current
             currentDepthStencilNonMSAA = viewDepthStencil;
-            MSAAResolver.Resolve(drawContext, currentDepthStencil, currentDepthStencilNonMSAA);
+            if (!msaaResolvedDepthIsCurrent)
+                MSAAResolver.Resolve(drawContext, currentDepthStencil, currentDepthStencilNonMSAA);
         }
 
         protected virtual void DrawView(RenderContext context, RenderDrawContext drawContext, int eyeIndex, int eyeCount)
         {
             var renderSystem = context.RenderSystem;
+
+            msaaDepthResolved = false;
+            msaaResolvedDepthIsCurrent = false;
 
             PrepareVRConstantBuffer(context, eyeIndex, eyeCount);
 
@@ -564,6 +523,11 @@ namespace Stride.Rendering.Compositing
 
                         SetTransparentStageRenderTargets(drawContext);
 
+                        // A writable depth view is bound when the device has no read-only depth views, or after subsurface scattering
+                        var transparentDepth = drawContext.CommandList.DepthStencilBuffer;
+                        if (transparentDepth != null && !transparentDepth.IsDepthStencilReadOnly)
+                            msaaResolvedDepthIsCurrent = false;
+
                         renderSystem.Draw(drawContext, context.RenderView, TransparentRenderStage);
 
                         Context.Allocator.ReleaseReference(renderTargetSRV);
@@ -577,7 +541,7 @@ namespace Stride.Rendering.Compositing
                 // Resolve MSAA targets
                 var renderTargets = currentRenderTargets;
                 var depthStencil = currentDepthStencil;
-                if (actualMultisampleCount != MultisampleCount.None)
+                if (drawMultisampleCount != MultisampleCount.None)
                 {
                     using (drawContext.QueryManager.BeginProfile(Color.Green, CompositingProfilingKeys.MsaaResolve))
                     {
@@ -605,7 +569,7 @@ namespace Stride.Rendering.Compositing
                 }
                 else
                 {
-                    if (actualMultisampleCount != MultisampleCount.None)
+                    if (drawMultisampleCount != MultisampleCount.None)
                     {
                         using (drawContext.QueryManager.BeginProfile(Color.Green, CompositingProfilingKeys.MsaaResolve))
                         {
@@ -615,7 +579,7 @@ namespace Stride.Rendering.Compositing
                 }
 
                 // Free the depth texture since we won't need it anymore
-                if (depthStencilSRV != null)
+                if (depthStencilSRV != null && !msaaDepthResolved)
                 {
                     drawContext.Resolver.ReleaseDepthStenctilAsShaderResource(depthStencilSRV);
                 }
@@ -628,12 +592,28 @@ namespace Stride.Rendering.Compositing
 
             var viewport = drawContext.CommandList.Viewport;
 
+            // A shared renderer collects all its views before drawing any, so this view's values come from its own stage output
+            if (OpaqueRenderStage != null)
+            {
+                var output = context.RenderView.GetRenderStageOutput(OpaqueRenderStage);
+                drawMultisampleCount = output.MultisampleCount;
+                drawDepthStencilFormat = output.DepthStencilFormat == PixelFormat.None ? DepthBufferFormat : output.DepthStencilFormat;
+            }
+            else
+            {
+                drawMultisampleCount = MultisampleCount.None;
+                drawDepthStencilFormat = DepthBufferFormat;
+            }
+
+            var callerDepthStencil = drawContext.CommandList.DepthStencilBuffer;
+
             using (drawContext.PushRenderTargetsAndRestore())
             {
                 // Render Shadow maps
                 shadowMapRenderer?.Draw(drawContext);
 
-                if (VRSettings.Enabled && VRSettings.VRDevice != null)
+                var virtualReality = activeVirtualReality;
+                if (virtualReality?.ViewCount == 2)
                 {
                     var isFullViewport = (int)viewport.X == 0 && (int)viewport.Y == 0
                                          && (int)viewport.Width == drawContext.CommandList.RenderTarget.ViewWidth
@@ -647,8 +627,8 @@ namespace Stride.Rendering.Compositing
                     using (drawContext.PushRenderTargetsAndRestore())
                     {
                         var currentRenderTarget = drawContext.CommandList.RenderTarget;
-                        var vrFullFrameSize = VRSettings.VRDevice.ActualRenderFrameSize;
-                        var desiredRenderTargetSize = !hasPostEffects ? vrFullFrameSize : new Size2(vrFullFrameSize.Width / 2, vrFullFrameSize.Height);
+                        var frameSize = virtualReality.FrameSize;
+                        var desiredRenderTargetSize = !hasPostEffects ? frameSize : new Size2(frameSize.Width / 2, frameSize.Height);
                         if (hasPostEffects || desiredRenderTargetSize.Width != currentRenderTarget.Width || desiredRenderTargetSize.Height != currentRenderTarget.Height)
                             // Force to create and bind a new render target
                             drawContext.CommandList.SetRenderTargets([]);
@@ -659,7 +639,6 @@ namespace Stride.Rendering.Compositing
                         vrFullSurface = viewOutputTarget;
                         if (hasPostEffects)
                         {
-                            var frameSize = VRSettings.VRDevice.ActualRenderFrameSize;
                             var renderTargetDescription = TextureDescription.New2D(frameSize.Width, frameSize.Height, 1, PixelFormat.R8G8B8A8_UNorm_SRgb, TextureFlags.ShaderResource | TextureFlags.RenderTarget);
                             vrFullSurface = PushScopedResource(drawContext.GraphicsContext.Allocator.GetTemporaryTexture2D(renderTargetDescription));
                         }
@@ -669,42 +648,29 @@ namespace Stride.Rendering.Compositing
                         using (drawContext.PushRenderTargetsAndRestore())
                         {
                             ViewCount = 2;
-                            bool isWindowsMixedReality = false;
 
                             for (var i = 0; i < 2; i++)
                             {
-                                // For VR GraphicsPresenter such as WindowsMixedRealityGraphicsPresenter
-                                var graphicsPresenter = drawContext.GraphicsDevice.Presenter;
-                                if (graphicsPresenter.LeftEyeBuffer != null)
+                                // The first eye leaves the targets it resolved or sampled (MSAA, depth) as shader resources
+                                if (i > 0)
                                 {
-                                    isWindowsMixedReality = true;
-
-                                    MSAALevel = MultisampleCount.None;
-                                    currentRenderTargets.Clear();
-
-                                    if (i == 0)
-                                    {
-                                        currentRenderTargets.Add(graphicsPresenter.LeftEyeBuffer);
-                                    }
-                                    else
-                                    {
-                                        currentRenderTargets.Add(graphicsPresenter.RightEyeBuffer);
-                                    }
+                                    foreach (var renderTarget in currentRenderTargets)
+                                        drawContext.CommandList.ResourceBarrierTransition(renderTarget, BarrierLayout.RenderTarget);
+                                    drawContext.CommandList.ResourceBarrierTransition(currentDepthStencil, BarrierLayout.DepthStencilWrite);
                                 }
 
                                 drawContext.CommandList.SetRenderTargets(currentDepthStencil, CollectionsMarshal.AsSpan(currentRenderTargets));
 
-                                if (!hasPostEffects && !isWindowsMixedReality) // need to change the viewport between each eye
+                                if (!hasPostEffects) // need to change the viewport between each eye
                                 {
-                                    var frameSize = VRSettings.VRDevice.ActualRenderFrameSize;
                                     drawContext.CommandList.SetViewport(new Viewport(i * frameSize.Width / 2, 0, frameSize.Width / 2, frameSize.Height));
                                 }
                                 else if (i == 0) // the viewport is the same for both eyes so we set it only once
                                 {
-                                    drawContext.CommandList.SetViewport(new Viewport(0.0f, 0.0f, VRSettings.VRDevice.ActualRenderFrameSize.Width / 2.0f, VRSettings.VRDevice.ActualRenderFrameSize.Height));
+                                    drawContext.CommandList.SetViewport(new Viewport(0.0f, 0.0f, frameSize.Width / 2.0f, frameSize.Height));
                                 }
 
-                                using (context.PushRenderViewAndRestore(VRSettings.RenderViews[i]))
+                                using (context.PushRenderViewAndRestore(eyeViews[i]))
                                 {
                                     // Clear render target and depth stencil
                                     if (hasPostEffects || i == 0) // need to clear for each eye in the case we have two different render targets
@@ -715,27 +681,16 @@ namespace Stride.Rendering.Compositing
                                     DrawView(context, drawContext, i, 2);
 
                                     if (hasPostEffects) // copy the rendered view into the vr full view framebuffer
-                                        drawContext.CommandList.CopyRegion(viewOutputTarget, 0, null, vrFullSurface, 0, VRSettings.VRDevice.ActualRenderFrameSize.Width / 2 * i);
+                                        drawContext.CommandList.CopyRegion(viewOutputTarget, 0, null, vrFullSurface, 0, frameSize.Width / 2 * i);
                                 }
                             }
 
-                            if (VRSettings.VRDevice.SupportsOverlays)
-                            {
-                                foreach (var overlay in VRSettings.Overlays)
-                                {
-                                    if (overlay != null && overlay.Texture != null)
-                                    {
-                                        overlay.Overlay.UpdateSurface(drawContext.CommandList, overlay.Texture);
-                                    }
-                                }
-                            }
-
-                            VRSettings.VRDevice.Commit(drawContext.CommandList, vrFullSurface);
+                            virtualReality.Submit(drawContext, vrFullSurface);
                         }
                     }
 
-                    //draw mirror to backbuffer (if size is matching and full viewport)
-                    if (VRSettings.CopyMirror)
+                    // Draw the mirror to the output. Without post effects, a frame of the output's size was drawn into the output itself
+                    if (virtualReality.CopyToOutput && vrFullSurface != drawContext.CommandList.RenderTarget)
                     {
                         CopyOrScaleTexture(drawContext, vrFullSurface, drawContext.CommandList.RenderTarget);
                     }
@@ -761,6 +716,10 @@ namespace Stride.Rendering.Compositing
                 }
             }
 
+            // The caller's depth buffer is bound again: the transparent stage left it read-only, the post effects as a shader resource
+            if (callerDepthStencil != null)
+                drawContext.CommandList.ResourceBarrierTransition(callerDepthStencil, BarrierLayout.DepthStencilWrite);
+
             // Clear intermediate results
             currentRenderTargets.Clear();
             currentRenderTargetsNonMSAA.Clear();
@@ -772,9 +731,9 @@ namespace Stride.Rendering.Compositing
         {
             if (input.Size != output.Size)
             {
-                VRSettings.MirrorScaler.SetInput(0, input);
-                VRSettings.MirrorScaler.SetOutput(output);
-                VRSettings.MirrorScaler.Draw(drawContext);
+                mirrorScaler.SetInput(0, input);
+                mirrorScaler.SetOutput(output);
+                mirrorScaler.Draw(drawContext);
             }
             else
             {
@@ -790,7 +749,25 @@ namespace Stride.Rendering.Compositing
             var commandList = context.CommandList;
 
             var depthStencil = commandList.DepthStencilBuffer;
-            var depthStencilSRV = context.Resolver.ResolveDepthStencil(commandList.DepthStencilBuffer);
+            Texture depthStencilSRV;
+            if (depthStencil.IsMultiSampled)
+            {
+                // The shaders declare a single-sample Texture2D: sample the resolved depth, depth-test against the multisampled one
+                depthStencilSRV = viewDepthStencil;
+                using (context.PushRenderTargetsAndRestore())
+                {
+                    MSAAResolver.Resolve(context, depthStencil, depthStencilSRV);
+                }
+
+                commandList.ResourceBarrierTransition(depthStencilSRV, BarrierLayout.ShaderResource);
+                commandList.ResourceBarrierTransition(depthStencil, BarrierLayout.DepthStencilWrite);
+                msaaDepthResolved = true;
+                msaaResolvedDepthIsCurrent = true;
+            }
+            else
+            {
+                depthStencilSRV = context.Resolver.ResolveDepthStencil(depthStencil);
+            }
 
             var renderView = context.RenderContext.RenderView;
 
@@ -872,14 +849,14 @@ namespace Stride.Rendering.Compositing
 
             for (int index = 0; index < renderTargets.Count; index++)
             {
-                if (renderTargets[index].Semantic is ColorTargetSemantic && PostEffects == null && actualMultisampleCount == MultisampleCount.None)
+                if (renderTargets[index].Semantic is ColorTargetSemantic && PostEffects == null && drawMultisampleCount == MultisampleCount.None)
                 {
                     currentRenderTargets[index] = outputRenderTarget;
                 }
                 else
                 {
                     var description = renderTargets[index];
-                    var textureDescription = TextureDescription.New2D(outputRenderTarget.Width, outputRenderTarget.Height, 1, description.Format, TextureFlags.RenderTarget | TextureFlags.ShaderResource, 1, GraphicsResourceUsage.Default, actualMultisampleCount);
+                    var textureDescription = TextureDescription.New2D(outputRenderTarget.Width, outputRenderTarget.Height, 1, description.Format, TextureFlags.RenderTarget | TextureFlags.ShaderResource, 1, GraphicsResourceUsage.Default, drawMultisampleCount);
                     currentRenderTargets[index] = PushScopedResource(drawContext.GraphicsContext.Allocator.GetTemporaryTexture2D(textureDescription));
                 }
 
@@ -887,14 +864,14 @@ namespace Stride.Rendering.Compositing
             }
 
             // Prepare depth buffer
-            if (actualMultisampleCount == MultisampleCount.None)
+            if (drawMultisampleCount == MultisampleCount.None)
             {
                 currentDepthStencil = outputDepthStencil;
             }
             else
             {
                 var description = outputDepthStencil.Description;
-                var textureDescription = TextureDescription.New2D(description.Width, description.Height, 1, description.Format, TextureFlags.DepthStencil | TextureFlags.ShaderResource, 1, GraphicsResourceUsage.Default, actualMultisampleCount);
+                var textureDescription = TextureDescription.New2D(description.Width, description.Height, 1, description.Format, TextureFlags.DepthStencil | TextureFlags.ShaderResource, 1, GraphicsResourceUsage.Default, drawMultisampleCount);
                 currentDepthStencil = PushScopedResource(drawContext.GraphicsContext.Allocator.GetTemporaryTexture2D(textureDescription));
             }
             drawContext.CommandList.ResourceBarrierTransition(currentDepthStencil, BarrierLayout.DepthStencilWrite);
@@ -924,7 +901,7 @@ namespace Stride.Rendering.Compositing
             if (viewDepthStencil == null || viewDepthStencil.MultisampleCount != MultisampleCount.None)
             {
                 viewDepthStencil = PushScopedResource(drawContext.GraphicsContext.Allocator.GetTemporaryTexture2D(
-                    TextureDescription.New2D(renderTargetsSize.Width, renderTargetsSize.Height, 1, depthStencilFormat,
+                    TextureDescription.New2D(renderTargetsSize.Width, renderTargetsSize.Height, 1, drawDepthStencilFormat,
                         TextureFlags.ShaderResource | TextureFlags.DepthStencil)));
             }
 
@@ -933,6 +910,9 @@ namespace Stride.Rendering.Compositing
 
         protected override void Destroy()
         {
+            activeVirtualReality?.Destroy();
+            activeVirtualReality = null;
+            mirrorScaler.Dispose();
             PostEffects?.Dispose();
             depthStencilROCached?.Dispose();
         }

@@ -3,9 +3,11 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.Build.Evaluation;
 using Microsoft.Build.Execution;
 using Stride.Core.Assets.Tests.Helpers;
+using Stride.Core.Diagnostics;
 using Xunit;
 
 namespace Stride.Assets.Tests
@@ -79,6 +81,56 @@ namespace Stride.Assets.Tests
 
             Assert.Equal("HeadTexture.sdtex", outputs.AssetPaths);
             Assert.Empty(outputs.ShaderFiles);
+        }
+
+        [Fact]
+        public async Task DeletingOrRenamingAShaderCompilesAgain()
+        {
+            // The shader generator writes a keys class per shader: the DLL must change with the list of shaders
+            var game = Path.Combine(directory, "MyGame.Game");
+            var project = Path.Combine(game, "MyGame.Game.csproj");
+            var targetFramework = $"net{Environment.Version.Major}.0";
+            File.WriteAllText(Path.Combine(game, "Effects", "OtherShader.sdsl"), "shader OtherShader { };");
+            File.WriteAllText(project, $"""
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>{targetFramework}</TargetFramework>
+                    <UseSharedCompilation>false</UseSharedCompilation>
+                  </PropertyGroup>
+                  {RepositoryFiles.BuildTasksImport}
+                  <Import Project="{TargetsPath}" />
+                </Project>
+                """);
+            var assembly = Path.Combine(game, "obj", "Debug", targetFramework, "MyGame.Game.dll");
+
+            // As Game Studio builds a game: in an MSBuild node of its own, where the tasks of the SDK load the NuGet
+            // assemblies of that SDK, not the ones of the test host
+            await Stride.Core.Assets.VSProjectHelper.RestoreNugetPackages(new LoggerResult(), project);
+            await Build(project);
+            Assert.True(File.Exists(assembly));
+            var compiled = File.GetLastWriteTimeUtc(assembly);
+
+            await Build(project);
+            Assert.Equal(compiled, File.GetLastWriteTimeUtc(assembly));
+
+            File.Delete(Path.Combine(game, "Effects", "OtherShader.sdsl"));
+            await Build(project);
+            Assert.True(File.GetLastWriteTimeUtc(assembly) > compiled, "Deleting a shader did not compile again.");
+            compiled = File.GetLastWriteTimeUtc(assembly);
+
+            // A renamed file keeps its date: only the list of shaders changes
+            File.Move(Path.Combine(game, "Effects", "MyShader.sdsl"), Path.Combine(game, "Effects", "RenamedShader.sdsl"));
+            await Build(project);
+            Assert.True(File.GetLastWriteTimeUtc(assembly) > compiled, "Renaming a shader did not compile again.");
+        }
+
+        private static async Task Build(string path)
+        {
+            var logger = new LoggerResult();
+            var build = Stride.Core.Assets.VSProjectHelper.CompileProjectAssemblyAsync(path, logger);
+            Assert.NotNull(build);
+            var result = await build.BuildTask;
+            Assert.True(result.OverallResult == BuildResultCode.Success, string.Join(Environment.NewLine, logger.Messages));
         }
 
         private (string AssetPaths, string[] ShaderFiles) CollectOutputs(string projectDirectory, string projectName, string currentPackagePath, string? projectReference)

@@ -103,101 +103,6 @@ partial class PackageSession
         return packageAssemblies.Select(x => devBuilt.GetValueOrDefault(Path.GetFileName(x)) ?? x).ToList();
     }
 
-    /// <summary>
-    /// Cheap scan for projects with a pending package upgrade that may carry source-code migrations.
-    /// Reuses the cached MSBuild project (no restore) and the same upgrade-needed checks as
-    /// <see cref="PreLoadPackageDependencies"/>: a <c>PackageReference</c> of the project, or of a project it references,
-    /// whose declared version is below the upgrader's target. Returns one entry per (project, upgrader) for the projects whose
-    /// upgrade was confirmed; the runner does the version-gate and only opens a workspace when source
-    /// rules actually apply.
-    /// </summary>
-    private List<PendingCodeUpgrade> DetectPendingCodeUpgrades(ILogger log, PackageLoadParameters loadParameters)
-    {
-        var result = new List<PendingCodeUpgrade>();
-        // The upgrades of each project scanned, or null when it is not upgraded
-        var upgradesPerProject = new Dictionary<SolutionProject, List<(PendingCodeUpgrade Code, PendingPackageUpgrade Package)>?>();
-        foreach (var project in Projects.OfType<SolutionProject>())
-            Detect(project);
-        // A revert of an unfinished upgrade put back the files the session read: no code is migrated, not even of the projects
-        // confirmed before it
-        return RevertedUnfinishedUpgrade is null ? result : [];
-
-        // As in PreLoadPackageDependencies, a project gets the upgraders of the projects it references: an executable
-        // gets Stride through its game library, and its code is migrated with the library's
-        List<(PendingCodeUpgrade Code, PendingPackageUpgrade Package)>? Detect(SolutionProject project)
-        {
-            if (upgradesPerProject.TryGetValue(project, out var detected))
-                return detected;
-            // Added first, so that a reference cycle ends here
-            var upgrades = new List<(PendingCodeUpgrade Code, PendingPackageUpgrade Package)>();
-            upgradesPerProject[project] = upgrades;
-
-            // PreLoadPackageDependencies skips a project whose dependencies are ready, or whose upgrade already ended, so no
-            // upgrade of it runs: this also saves an evaluation of every project when the references are loaded again
-            if (project.FullPath is null || project.Package.State >= PackageState.DependenciesReady || IsUpgradeEnded(project.Package))
-                return upgrades;
-            var projectPath = project.FullPath.ToOSPath();
-            if (!File.Exists(projectPath))
-                return upgrades;
-
-            Microsoft.Build.Evaluation.Project msProject;
-            try
-            {
-                msProject = LoadOrGetCachedProject(projectPath, loadParameters);
-            }
-            catch (Exception e)
-            {
-                log.Verbose($"Code upgrade detection: could not load [{project.FullPath.GetFileName()}]: {e.Message}");
-                return upgrades;
-            }
-
-            foreach (var projectReference in msProject.GetItems("ProjectReference").ToList())
-            {
-                var projectFile = new UFile(Path.Combine(Path.GetDirectoryName(projectPath)!, projectReference.EvaluatedInclude));
-                if (Projects.OfType<SolutionProject>().FirstOrDefault(x => x.FullPath == projectFile) is not { } referencedProject)
-                    continue;
-
-                // PreLoadPackageDependencies stops the upgrade of a project that references a project not upgraded
-                if (Detect(referencedProject) is not { } referencedUpgrades)
-                    return upgradesPerProject[project] = null;
-                foreach (var (code, package) in referencedUpgrades)
-                {
-                    if (!upgrades.Any(x => x.Code.Upgrader == code.Upgrader))
-                        upgrades.Add((code with { ProjectFullPath = project.FullPath }, package));
-                }
-            }
-
-            foreach (var packageReference in msProject.GetItems("PackageReference"))
-            {
-                if (!packageReference.HasMetadata("Version")
-                    || !PackageVersionRange.TryParse(packageReference.GetMetadataValue("Version"), out var range)
-                    || range.MinVersion is null)
-                    continue;
-
-                var upgrader = AssetRegistry.GetPackageUpgrader(packageReference.EvaluatedInclude);
-                if (upgrader is null)
-                    continue;
-                // Already at/above the target, or below the minimum supported (the real upgrade path reports that).
-                if (range.MinVersion >= upgrader.Attribute.UpdatedVersionRange.MinVersion
-                    || range.MinVersion < upgrader.Attribute.PackageMinimumVersion)
-                    continue;
-                if (upgrades.Any(x => x.Code.Upgrader == upgrader))
-                    continue;
-
-                upgrades.Add((new PendingCodeUpgrade(upgrader, project.FullPath, range.MinVersion),
-                    new PendingPackageUpgrade(upgrader, new PackageDependency(packageReference.EvaluatedInclude, range), null)));
-            }
-
-            if (upgrades.Count == 0)
-                return upgrades;
-            // The source migration writes user files, so it needs the same confirmation as the package upgrade.
-            if (!PackageLoadParameters.ShouldUpgrade(RequestPackageUpgrade(project.Package, upgrades.Select(x => x.Package).ToList(), loadParameters, log)))
-                return upgradesPerProject[project] = null;
-            result.AddRange(upgrades.Select(x => x.Code with { Report = UpgradeReport.GetOrAdd(x.Code.ProjectFullPath, x.Code.Upgrader, x.Code.FromVersion) }));
-            return upgrades;
-        }
-    }
-
     private async Task PreLoadPackageDependencies(ILogger log, SolutionProject project, PackageLoadParameters loadParameters)
     {
         ArgumentNullException.ThrowIfNull(log);
@@ -299,7 +204,7 @@ partial class PackageSession
                 foreach (var packageReference in msProject.GetItems("PackageReference").ToList())
                 {
                     if (packageReference.HasMetadata("Version") && PackageVersionRange.TryParse(packageReference.GetMetadataValue("Version"), out var packageRange))
-                        packageReferences[packageReference.EvaluatedInclude] = packageRange;
+                        packageReferences[packageReference.EvaluatedInclude] = UpgradeRangeOf(project, packageRange);
                 }
 
                 // Process project references recursively (must be sequential due to MSBuild limitations)
@@ -356,10 +261,17 @@ partial class PackageSession
                     if (pendingPackageUpgrades.Any(pendingPackageUpgrade => pendingPackageUpgrade.PackageUpgrader == packageUpgrader))
                         continue;
 
-                    // Check if upgrade is necessary
+                    // Check if upgrade is necessary: references raised by hand are upgraded from the version the last upgrade recorded
                     var editorVersion = packageUpgrader.Attribute.UpdatedVersionRange.MinVersion;
-                    if (dependencyVersion.MinVersion == editorVersion)
+                    var raisedByHandFrom = msProject is not null ? FindRaisedByHandFrom(package, msProject, packageUpgrader, dependencyVersion.MinVersion, loadParameters) : null;
+                    if (dependencyVersion.MinVersion == editorVersion && raisedByHandFrom is null)
                     {
+                        // A record behind these references, not a hand bump: the user chose to upgrade from the references, or
+                        // gave a version at or above them to start from
+                        if (msProject is not null && VSProjectHelper.GetUpgradeRecordVersion(msProject, packageUpgrader.Attribute.Name) is { } record
+                            && PackageVersion.TryParse(record, out var recordVersion) && recordVersion.Version < dependencyVersion.MinVersion.Version
+                            && PackageLoadParameters.ShouldUpgrade(RequestPackageUpgrade(package, [], loadParameters, log)))
+                            CountStepsDoneByHand(project, packageUpgrader, dependencyVersion.MinVersion, loadParameters, log);
                         continue;
                     }
                     if (dependencyVersion.MinVersion > editorVersion)
@@ -368,7 +280,16 @@ partial class PackageSession
                         // with the same gates, or between builds where one is a local or nightly build
                         if (!IsVersionSwitch(dependencyVersion.MinVersion, editorVersion))
                         {
-                            log.Error($"Project [{project.Name}] uses [{dependencyName}] version [{dependencyVersion.MinVersion}], newer than this editor's [{editorVersion}]: open it with version [{dependencyVersion.MinVersion}] or newer");
+                            // References raised by hand above this editor: the record says how far the upgrades went, so going
+                            // back below them is safe
+                            if (msProject is not null && VSProjectHelper.GetUpgradeRecordVersion(msProject, packageUpgrader.Attribute.Name) is { } recorded
+                                && PackageVersion.TryParse(recorded, out var recordedVersion) && recordedVersion.Version < dependencyVersion.MinVersion.Version)
+                            {
+                                var putBack = recordedVersion.Version < editorVersion.Version ? $"the upgrade from [{recordedVersion}] is then offered" : "it then opens as it is";
+                                log.Error($"The package references of project [{project.Name}] to [{dependencyName}] were raised by hand to [{dependencyVersion.MinVersion}], newer than this editor's [{editorVersion}], and its [{packageUpgrader.Attribute.Name}] upgrade record says [{recordedVersion}]: no upgrade ran past [{recordedVersion}]. To use [{dependencyVersion.MinVersion}], open it with Stride [{dependencyVersion.MinVersion}] or newer (the Stride launcher installs it). To stay on [{editorVersion}], put its package references back to [{editorVersion}] or lower and open it again: {putBack}.");
+                            }
+                            else
+                                log.Error($"Project [{project.Name}] uses [{dependencyName}] version [{dependencyVersion.MinVersion}], newer than this editor's [{editorVersion}]: open it with version [{dependencyVersion.MinVersion}] or newer");
                             return;
                         }
                         log.Warning($"Project [{project.Name}] moves [{dependencyName}] to an older version, from [{dependencyVersion.MinVersion}] to [{editorVersion}]: it may not load correctly, and upgrades can run again when it goes back to a newer version");
@@ -379,6 +300,13 @@ partial class PackageSession
                     {
                         // Throw an exception, because the package update is not allowed and can't be done
                         throw new InvalidOperationException($"Upgrading project [{project.Name}] to use [{dependencyName}] from version [{dependencyVersion}] to [{packageUpgrader.Attribute.UpdatedVersionRange.MinVersion}] is not supported (supported only from version [{packageUpgrader.Attribute.PackageMinimumVersion}]");
+                    }
+
+                    if (raisedByHandFrom is not null)
+                    {
+                        log.Info($"The package references of project [{project.Name}] to [{dependencyName}] were raised by hand to [{dependencyVersion}], but its [{packageUpgrader.Attribute.Name}] upgrade record says [{raisedByHandFrom}]: upgrading it from [{raisedByHandFrom}] to [{editorVersion}] will be required");
+                        pendingPackageUpgrades.Add(new PendingPackageUpgrade(packageUpgrader, new PackageDependency(dependencyName, new PackageVersionRange(raisedByHandFrom)), null) { RaisedByHandTo = dependencyVersion.MinVersion });
+                        continue;
                     }
 
                     log.Info($"Upgrading project [{project.Name}] to use [{dependencyName}] from version [{dependencyVersion}] to [{packageUpgrader.Attribute.UpdatedVersionRange.MinVersion}] will be required");
@@ -407,7 +335,26 @@ partial class PackageSession
                 // Need upgrades, let's ask user confirmation
                 var upgradeAllowed = RequestPackageUpgrade(package, pendingPackageUpgrades, loadParameters, log);
 
-                if (!PackageLoadParameters.ShouldUpgrade(upgradeAllowed))
+                if (PackageLoadParameters.ShouldUpgrade(upgradeAllowed) && UpgradesFromReferences(package))
+                {
+                    // From the references raised by hand: an upgrade from them, or none when they are at this version
+                    foreach (var pending in pendingPackageUpgrades.Where(x => x.RaisedByHandTo is not null).ToList())
+                    {
+                        var references = pending.RaisedByHandTo!;
+                        CountStepsDoneByHand(project, pending.PackageUpgrader, references, loadParameters, log);
+                        pendingPackageUpgrades.Remove(pending);
+                        if (references != pending.PackageUpgrader.Attribute.UpdatedVersionRange.MinVersion)
+                            pendingPackageUpgrades.Add(new PendingPackageUpgrade(pending.PackageUpgrader, new PackageDependency(pending.Dependency.Name, new PackageVersionRange(references)), null));
+                    }
+                }
+                else if (!PackageLoadParameters.ShouldUpgrade(upgradeAllowed)
+                    && pendingPackageUpgrades.All(x => x.RaisedByHandTo is { } references && references == x.PackageUpgrader.Attribute.UpdatedVersionRange.MinVersion))
+                {
+                    // References raised by hand up to this version: the project loads as it is, as before its upgrade was asked
+                    log.Warning($"Project [{project.Name}] is not upgraded: the upgrade steps between its upgrade record and its package references didn't run, and its build warns about them.");
+                    pendingPackageUpgrades.Clear();
+                }
+                else if (!PackageLoadParameters.ShouldUpgrade(upgradeAllowed))
                 {
                     log.Error($"Necessary package migration for [{package.Meta.Name}] has not been allowed");
                     refusedUpgrades.Add(package);
@@ -437,7 +384,7 @@ partial class PackageSession
                         if (isProjectDirty)
                         {
                             UpgradeBackup?.Snapshot(projectPath);
-                            msProject.Save();
+                            VSProjectHelper.Save(msProject);
                             referencesUpgraded = true;
                         }
                     }
@@ -531,6 +478,41 @@ partial class PackageSession
         finally
         {
             processingProjects.Remove(projectPath);
+        }
+    }
+
+    // Adds to a session without a solution file the projects that its projects reference, as a solution lists them: they are then
+    // restored and their code migrated with the others, and each one is upgraded before the projects that reference it.
+    // Otherwise they would join through the restore of the projects that reference them, which keep the old packages.
+    private void AddReferencedProjects(ILogger log, PackageLoadParameters loadParameters)
+    {
+        // Note: list grows as referenced projects are added
+        for (var i = 0; i < Projects.Count; i++)
+        {
+            if (Projects[i] is not SolutionProject { FullPath: { } fullPath } project || project.Package.State >= PackageState.DependenciesReady)
+                continue;
+            var projectPath = fullPath.ToOSPath();
+            if (!File.Exists(projectPath))
+                continue;
+            Microsoft.Build.Evaluation.Project msProject;
+            try
+            {
+                msProject = LoadOrGetCachedProject(projectPath, loadParameters);
+            }
+            catch (Exception)
+            {
+                // A project that can't be evaluated is left to its load to report
+                continue;
+            }
+
+            foreach (var projectReference in msProject.GetItems("ProjectReference").ToList())
+            {
+                var referencedPath = new UFile(Path.Combine(Path.GetDirectoryName(projectPath)!, projectReference.EvaluatedInclude));
+                if (!SupportedProgrammingLanguages.IsProjectExtensionSupported(Path.GetExtension(referencedPath.ToOSPath()).ToLowerInvariant())
+                    || !File.Exists(referencedPath) || Projects.OfType<SolutionProject>().Any(x => x.FullPath == referencedPath))
+                    continue;
+                Projects.Add(LoadProject(log, referencedPath.ToOSPath(), loadParameters));
+            }
         }
     }
 
@@ -659,7 +641,7 @@ partial class PackageSession
                 UpdateDependencies(project, false, true);
                 LoadDependencyPackages(log, project, loadParameters);
             }
-            LoadCompanionPackages(GetRootDirectory(), log, LoadEditorPackages, EditorToolkit);
+            LoadCompanionPackages(RootDirectory, log, LoadEditorPackages, EditorToolkit);
         }
         finally
         {

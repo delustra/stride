@@ -95,11 +95,7 @@ namespace Stride.Graphics
 
             lock (GraphicsDevice.NativeCopyCommandListLock)
             {
-                var nullPipelineState = NullComPtr<ID3D12PipelineState>();
-                result = commandList.Reset(GraphicsDevice.NativeCopyCommandAllocator, nullPipelineState);
-
-                if (result.IsFailure)
-                    result.Throw();
+                GraphicsDevice.ResetCopyCommandList();
 
                 commandList.ResolveQueryData(nativeQueryHeap, Silk.NET.Direct3D12.QueryType.Timestamp,
                                              StartIndex: 0, (uint) QueryCount, readbackBuffer, AlignedDestinationBufferOffset: 0);
@@ -109,11 +105,9 @@ namespace Stride.Graphics
                 if (result.IsFailure)
                     result.Throw();
 
-                var copyCommandList = commandList.AsComPtr<ID3D12GraphicsCommandList7, ID3D12CommandList>();
-                var commandQueue = GraphicsDevice.NativeCommandQueue;
-                commandQueue.ExecuteCommandLists(NumCommandLists: 1, ref copyCommandList);
+                GraphicsDevice.ExecuteCopyCommandList();
 
-                result = commandQueue.Signal(readbackFence, PendingValue);
+                result = GraphicsDevice.NativeCommandQueue.Signal(readbackFence, PendingValue);
 
                 if (result.IsFailure)
                     result.Throw();
@@ -189,9 +183,29 @@ namespace Stride.Graphics
         /// <inheritdoc/>
         protected internal override void OnDestroyed(bool immediately = false)
         {
-            SafeRelease(ref nativeQueryHeap);
-            SafeRelease(ref readbackBuffer);
-            SafeRelease(ref readbackFence);
+            // The frames in flight may still write the queries, read them back and signal the read-back fence
+            if (immediately)
+            {
+                if (nativeQueryHeap is not null)
+                    GraphicsDevice.CommandListFence.WaitForFenceCPUInternal(GraphicsDevice.CommandListFence.LastSignaledValue);
+
+                SafeRelease(ref nativeQueryHeap);
+                SafeRelease(ref readbackBuffer);
+                SafeRelease(ref readbackFence);
+            }
+            else
+            {
+                var frameFenceValue = GraphicsDevice.FrameFence.NextFenceValue;
+                if (nativeQueryHeap is not null)
+                    GraphicsDevice.FrameTemporaryResources.Enqueue(frameFenceValue, ToComPtr(nativeQueryHeap));
+                if (readbackBuffer is not null)
+                    GraphicsDevice.FrameTemporaryResources.Enqueue(frameFenceValue, ToComPtr(readbackBuffer));
+                if (readbackFence is not null)
+                    GraphicsDevice.FrameTemporaryResources.Enqueue(frameFenceValue, ToComPtr(readbackFence));
+                nativeQueryHeap = null;
+                readbackBuffer = null;
+                readbackFence = null;
+            }
 
             base.OnDestroyed(immediately);
         }

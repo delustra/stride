@@ -57,18 +57,35 @@ if (string.IsNullOrEmpty(solution))
     solution = Path.Combine(strideRoot, "Stride.slnx");
 }
 
+// The suffix that names this checkout (-dev3), which ends the dev versions it made, in Stride (4.5.11-dev3) and in a
+// fork (4.5.11-mystudio-dev3): the prune below finds this checkout's packages by it.
+var checkoutSuffix = "";
 if (string.IsNullOrEmpty(version))
 {
     // Dev package versions are the committed MajorMinor.Patch without its prerelease suffix (see StrideVersionTasks.cs),
-    // plus the -devN suffix from the generated overlay when present.
+    // plus the dev suffix from the generated overlay when present.
     var generatedFile = Path.Combine(strideRoot, "sources", "shared", "SharedAssemblyInfo.Generated.cs");
     var plainFile = Path.Combine(strideRoot, "sources", "shared", "SharedAssemblyInfo.cs");
     var plainText = File.ReadAllText(plainFile);
+    var generatedText = File.Exists(generatedFile) ? File.ReadAllText(generatedFile) : "";
     var mmMatch = Regex.Match(plainText, @"MajorMinor\s*=\s*""([^""]+)""");
     var patchMatch = Regex.Match(plainText, @"\bPatch\s*=\s*""([^""]+)""");
-    var suffixMatch = File.Exists(generatedFile) ? Regex.Match(File.ReadAllText(generatedFile), @"NuGetVersionSuffix\s*=\s*""([^""]*)""") : Match.Empty;
+    var suffixMatch = Regex.Match(generatedText, @"NuGetVersionSuffix\s*=\s*""([^""]*)""");
     if (!mmMatch.Success || !patchMatch.Success) throw new Exception("Could not determine version from SharedAssemblyInfo");
+    // A package build (StrideGitVersion) leaves its release overlay, with build metadata, until the next dev build
+    // rewrites it: its suffix (-beta) is no dev version.
+    if (Regex.Match(generatedText, @"BuildMetadata\s*=\s*""([^""]*)""").Groups[1].Value is { Length: > 0 } metadata)
+    {
+        Console.Error.WriteLine($"ERROR: {generatedFile} is the version of a package build ({metadata}), not a dev build's: build the checkout once, then run this again.");
+        return 1;
+    }
     version = mmMatch.Groups[1].Value + "." + patchMatch.Groups[1].Value + (suffixMatch.Success ? suffixMatch.Groups[1].Value : "");
+    checkoutSuffix = Regex.Match(generatedText, @"\bCheckoutSuffix\s*=\s*""([^""]*)""").Groups[1].Value;
+}
+else if (version.IndexOf('-') is var dash and >= 0)
+{
+    // A version given by hand: its whole label names the checkout
+    checkoutSuffix = version[dash..];
 }
 
 if (adopt.Length == 0) // an adopt runs inside a build: its one line is printed by the build itself
@@ -150,7 +167,8 @@ var removedStubs = previousStamp
     .ToList();
 
 // --- Step 1: Pack fresh nupkgs (a full run; an --adopt was handed its nupkg by the build) ---
-var tempPackDir = Path.Combine(Path.GetTempPath(), "stride-devpackages-pack");
+// In the checkout, not in the temp folder: each checkout packs into a folder of its own, so two can run at once.
+var packDir = Path.Combine(strideRoot, "bin", "redirect-packages-pack");
 // Off Windows, the projects that need it (WPF or Windows Forms, and those referencing one) don't build: the pack
 // runs on a solution filter without them.
 var packTarget = solution;
@@ -163,7 +181,7 @@ if (adopt.Length == 0 && !OperatingSystem.IsWindows() && !solution.EndsWith(".sl
         var kept = projects.Select(p => p.CsprojPath).Where(p => !windowsOnly.Contains(p))
             .Select(p => (JsonNode?)Path.GetRelativePath(solutionDir, p)).ToArray();
         var filter = new JsonObject { ["solution"] = new JsonObject { ["path"] = Path.GetFullPath(solution), ["projects"] = new JsonArray(kept) } };
-        packTarget = tempPackDir + ".slnf";
+        packTarget = packDir + ".slnf";
         File.WriteAllText(packTarget, filter.ToJsonString());
         Console.WriteLine($"Skipping {windowsOnly.Count} project(s) that need Windows (WPF or Windows Forms, or a reference to one): "
                           + string.Join(", ", windowsOnly.Select(Path.GetFileNameWithoutExtension).Order()));
@@ -171,8 +189,8 @@ if (adopt.Length == 0 && !OperatingSystem.IsWindows() && !solution.EndsWith(".sl
 }
 if (adopt.Length == 0)
 {
-    if (Directory.Exists(tempPackDir)) Directory.Delete(tempPackDir, true);
-    Directory.CreateDirectory(tempPackDir);
+    if (Directory.Exists(packDir)) Directory.Delete(packDir, true);
+    Directory.CreateDirectory(packDir);
     Console.WriteLine("\nPacking fresh packages...");
     var packExitCode = PackSolution();
     if (packExitCode != 0)
@@ -193,22 +211,22 @@ if (adopt.Length == 0)
 // StrideDevPackagesGenerating=true: StrideRedirectPackages=false would otherwise trip the flag-off cleanup target
 // (_StrideCleanDevPackages) inside this very build and wipe the current stubs before we know the pack is
 // complete. With it, the previous stubs stay until step 3 overwrites them, so a failed run leaves a working feed.
-// Output -> tempPackDir (not NugetDev); we deploy stubs there explicitly in step 3.
+// Output -> packDir (not NugetDev); we deploy stubs there explicitly in step 3.
 // Packed without building first: nothing in a stub depends on an up-to-date binary (the DLL and natives are
 // redirected placeholders, the nuspec is metadata, the build assets are files), only on the output existing. A
 // missing output (fresh clone, new project) fails that pack, so the pack is retried with a build.
 int PackSolution()
 {
-    var packProperties = $"-c {configuration} -p:StrideSkipAutoPack=true -p:StrideRedirectPackages=false -p:StrideDevPackagesGenerating=true -p:StridePackAssets=false -o \"{tempPackDir}\" --verbosity normal";
+    var packProperties = $"-c {configuration} -p:StrideSkipAutoPack=true -p:StrideRedirectPackages=false -p:StrideDevPackagesGenerating=true -p:StridePackAssets=false -o \"{packDir}\" --verbosity normal";
     // --no-build implies no restore, so restore explicitly first.
     var exitCode = RunProcess("dotnet", $"restore \"{packTarget}\" -p:StrideSkipAutoPack=true -p:StrideRedirectPackages=false --verbosity quiet", silent: true);
     if (exitCode == 0)
         exitCode = RunProcess("dotnet", $"pack \"{packTarget}\" --no-build {packProperties}", silent: true, onLine: OnPackLine);
     if (exitCode == 0)
         return 0;
-    Console.WriteLine("  Some output is missing or the restore failed; building + packing instead...");
-    Directory.Delete(tempPackDir, true);
-    Directory.CreateDirectory(tempPackDir);
+    Console.WriteLine("  The restore or the pack without a build failed; building + packing instead...");
+    Directory.Delete(packDir, true);
+    Directory.CreateDirectory(packDir);
     return RunProcess("dotnet", $"pack \"{packTarget}\" {packProperties}", silent: true, onLine: OnPackLine);
 }
 void OnPackLine(string line)
@@ -238,7 +256,7 @@ void OnPackLine(string line)
 }
 // Every nupkg the pack produced, whatever version each carries: Stride.CrashReporter and the content template
 // packs have their own.
-var freshPackages = adopt.Length > 0 ? new[] { adopt } : Directory.GetFiles(tempPackDir, "*.nupkg");
+var freshPackages = adopt.Length > 0 ? new[] { adopt } : Directory.GetFiles(packDir, "*.nupkg");
 
 // First run on a fresh worktree: the -devN suffix doesn't exist until the pack itself assigns
 // it (StrideEnsureWorktreeVersion writes the ledger + overlay), so the up-front derivation can
@@ -246,7 +264,7 @@ var freshPackages = adopt.Length > 0 ? new[] { adopt } : Directory.GetFiles(temp
 // stamp and marks this worktree's files when pruning, so it stays the engine version.
 if (adopt.Length == 0)
 {
-    var coreVersion = Directory.GetFiles(tempPackDir, "Stride.Core.*.nupkg")
+    var coreVersion = Directory.GetFiles(packDir, "Stride.Core.*.nupkg")
         .Select(f => Regex.Match(Path.GetFileName(f), @"^Stride\.Core\.(\d.*)\.nupkg$"))
         .FirstOrDefault(m => m.Success)?.Groups[1].Value;
     if (coreVersion != null && coreVersion != version)
@@ -412,15 +430,17 @@ Console.WriteLine($"Mirrored {generatedStubs.Count} stub package(s) into bin/pac
 // Prune this worktree's superseded versions from NugetDev (shared across worktrees) and from the NuGet
 // cache: each version bump would otherwise leave about 0.45 GB behind per checkout. A build adopting its
 // first project on a new number does it too, since a full run is rare. The -devN suffix identifies the owner:
-// any older stamp with the same suffix belongs to this worktree; its manifest lists exactly what was deployed,
-// so delete those files (their bin/packages mirrors and extracted copies) plus the stamp. Other suffixes untouched.
-// A package in use stays on the stamp, the only list of what to prune, so the next run tries it again.
-var suffixIdx = version.IndexOf('-');
-if (suffixIdx >= 0)
+// any older stamp with the same suffix belongs to this worktree, a fork's (-mystudio-devN) included; its manifest
+// lists exactly what was deployed, so delete those files (their bin/packages mirrors and extracted copies) plus the
+// stamp, except a file the current stamp lists too: a package versioned on its own (Stride.CrashReporter) keeps its
+// name across engine versions. Other suffixes untouched. A package in use stays on the stamp, the only list of what to
+// prune, so the next run tries it again.
+if (checkoutSuffix.Length > 0)
 {
-    var suffix = version[suffixIdx..];
+    var suffix = checkoutSuffix;
     using (new StampLock())
     {
+        var current = Lines(stampPath).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var oldStamp in Directory.GetFiles(nugetDevDir, ".devpackages-*"))
         {
             var stampName = Path.GetFileName(oldStamp);
@@ -430,7 +450,7 @@ if (suffixIdx >= 0)
 
             var removed = 0;
             var inUse = new List<string>();
-            foreach (var pkgName in Lines(oldStamp))
+            foreach (var pkgName in Lines(oldStamp).Where(name => !current.Contains(name)))
             {
                 var left = false;
                 foreach (var dir in new[] { nugetDevDir, binPackagesDir })
@@ -494,10 +514,10 @@ if (suffixIdx >= 0)
     }
 }
 
-// Cleanup temp (an adopt used none)
+// Remove the pack folder (an adopt used none)
 if (adopt.Length == 0)
 {
-    try { Directory.Delete(tempPackDir, true); } catch { }
+    try { Directory.Delete(packDir, true); } catch { }
     if (packTarget != solution)
         File.Delete(packTarget);
 }
@@ -703,19 +723,14 @@ static Dictionary<string, ProjectInfo> BuildProjectMap(string solution, string s
         var csprojPath = Path.GetFullPath(Path.Combine(slnDir, trimmed));
         if (!File.Exists(csprojPath)) continue;
 
-        var content = File.ReadAllText(csprojPath);
+        var project = XDocument.Load(csprojPath);
         var projName = Path.GetFileNameWithoutExtension(csprojPath);
         var projDir = Path.GetDirectoryName(csprojPath)!;
+        string? Property(string name) => project.Descendants().FirstOrDefault(e => e.Name.LocalName == name)?.Value.Trim() is { Length: > 0 } value ? value : null;
 
-        var pkgId = projName;
-        var m = Regex.Match(content, @"<PackageId>([^<]+)</PackageId>");
-        if (m.Success) pkgId = m.Groups[1].Value;
-
-        var asmName = projName;
-        m = Regex.Match(content, @"<AssemblyName>([^<]+)</AssemblyName>");
-        if (m.Success) asmName = m.Groups[1].Value;
-
-        var isGraphicsDependent = Regex.IsMatch(content, @"<StrideGraphicsApiDependent\s*>true</StrideGraphicsApiDependent>");
+        var pkgId = Property("PackageId") ?? projName;
+        var asmName = Property("AssemblyName") ?? projName;
+        var isGraphicsDependent = string.Equals(Property("StrideGraphicsApiDependent"), "true", StringComparison.OrdinalIgnoreCase);
 
         var info = new ProjectInfo(projDir, asmName, isGraphicsDependent, csprojPath, pkgId);
 
@@ -762,7 +777,10 @@ static HashSet<string> WindowsOnlyProjects(IEnumerable<string> csprojPaths)
 static void ProcessPackage(string pkgPath, string pkgId, ProjectInfo projInfo, Dictionary<string, ProjectInfo> projectMap,
     string nugetDevDir, string nugetPackagesDir, string version, string strideRoot, string configuration)
 {
-    using var zip = ZipFile.Open(pkgPath, ZipArchiveMode.Update);
+    // FileMode.Open: ZipFile.Open would create an empty package for a missing file
+    using var zip = new ZipArchive(File.Open(pkgPath, FileMode.Open, FileAccess.ReadWrite), ZipArchiveMode.Update);
+    if (!zip.Entries.Any(e => !e.FullName.Contains('/') && e.FullName.EndsWith(".nuspec", StringComparison.OrdinalIgnoreCase)))
+        throw new InvalidDataException($"{Path.GetFileName(pkgPath)} has no .nuspec");
 
     // Keep lib/<own>.dll and runtimes/ intact — NuGet's normal asset resolution (compile/runtime, plus
     // IncludeAssets/PrivateAssets filtering) needs an actual entry to operate on. Stripping
@@ -812,6 +830,15 @@ static void ProcessPackage(string pkgPath, string pkgId, ProjectInfo projInfo, D
     })
     {
         WriteRedirectEntry(zip, path, content, projInfo, strideRoot);
+    }
+    // The buildMultiTargeting/ files the package ships (the outer build of a multi-targeting consumer, which has no
+    // redirect to do) are imported from the checkout too
+    foreach (var path in zip.Entries.Select(e => e.FullName)
+                 .Where(p => p.StartsWith("buildMultiTargeting/", StringComparison.OrdinalIgnoreCase)
+                             && (p.EndsWith(".props", StringComparison.OrdinalIgnoreCase) || p.EndsWith(".targets", StringComparison.OrdinalIgnoreCase)))
+                 .ToList())
+    {
+        WriteRedirectEntry(zip, path, "<Project />", projInfo, strideRoot);
     }
 
     // Close zip before copying

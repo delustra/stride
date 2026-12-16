@@ -21,8 +21,8 @@ public static partial class CodeUpgrades
     /// lambda's state parameter. A call with a per-batch local (<c>initializeLocal</c>/<c>finalizeLocal</c>) becomes a
     /// <c>ForBatched</c> with the local set up around the loop. A <c>ForEach</c> over a dictionary gets the new callback shape
     /// too, and no longer compiles, so its author picks a collection with an index.
-    /// A call is left unchanged when the move would change what it does, e.g. a callback that writes a captured local,
-    /// or when it holds another Dispatcher call to move (that one moves).
+    /// A call is left unchanged, and reported as a change not made, when the move would change what it does, e.g. a callback
+    /// that writes a captured local, or when it holds another Dispatcher call that moves.
     /// </summary>
     public static CodeStep DispatcherCallbacksToStaticLambdas()
     {
@@ -57,22 +57,35 @@ public static partial class CodeUpgrades
 
                     var text = await document.GetTextAsync(cancellationToken);
                     var changes = new List<TextChange>();
-                    foreach (var call in calls)
+                    var moved = new List<InvocationExpressionSyntax>();
+                    var left = new List<(DispatcherCall Call, string Reason)>();
+                    // Inner calls first: a call that holds a moved one stays, as moving both would edit the same text
+                    foreach (var call in Enumerable.Reverse(calls))
                     {
-                        // The inner call moves; moving both would edit the same text
-                        if (calls.Any(other => other != call && call.Callbacks.Contains(other.Invocation.Span)))
-                            continue;
+                        List<TextChange> callChanges = null;
+                        string reason;
+                        if (moved.Any(x => call.Callbacks.Contains(x.Span)))
+                            reason = "it holds a `Dispatcher` call that moved";
+                        else if (call.ByRef)
+                            reason = "the callback takes the item by `ref`, and the new `ForEach` passes it by value";
+                        else if (call.Local)
+                            callChanges = MoveLocalCallbacks(semanticModel, text, call, out reason, cancellationToken) is { } change ? [change] : null;
+                        else
+                            callChanges = MoveCallback(semanticModel, call, out reason, cancellationToken);
 
-                        if (call.Local)
+                        if (callChanges is null)
                         {
-                            if (MoveLocalCallbacks(semanticModel, text, call, cancellationToken) is { } change)
-                                changes.Add(change);
+                            left.Add((call, reason));
+                            continue;
                         }
-                        else if (MoveCallback(semanticModel, call, cancellationToken) is { } callChanges)
-                        {
-                            changes.AddRange(callChanges);
-                        }
+                        changes.AddRange(callChanges);
+                        moved.Add(call.Invocation);
                     }
+
+                    // The old overloads are gone: these calls no longer compile
+                    foreach (var (call, reason) in Enumerable.Reverse(left))
+                        CodeUpgradeUnits.LeftUnchanged(documentId, call.Invocation.Span, $"Dispatcher.{call.Method.Name} → static lambda with a state: {reason}");
+
                     if (changes.Count == 0)
                         continue;
 
@@ -82,7 +95,8 @@ public static partial class CodeUpgrades
                 }
             }
             return solution;
-        });
+        })
+        { Names = ["For", "ForEach", "ForBatched"] };
     }
 
     /// <param name="Invocation">The call.</param>
@@ -90,12 +104,14 @@ public static partial class CodeUpgrades
     /// <param name="Callbacks">The span of the callback arguments.</param>
     /// <param name="Local">Whether the overload has a per-batch local.</param>
     /// <param name="ParameterNames">The callback's parameter names to use when it has none (an anonymous method).</param>
-    private sealed record DispatcherCall(InvocationExpressionSyntax Invocation, IMethodSymbol Method, TextSpan Callbacks, bool Local, string[] ParameterNames);
+    /// <param name="ByRef">Whether the callback is a <c>ValueAction</c>, which takes the item by <c>ref</c>.</param>
+    private sealed record DispatcherCall(InvocationExpressionSyntax Invocation, IMethodSymbol Method, TextSpan Callbacks, bool Local, string[] ParameterNames, bool ByRef);
 
     /// <summary>
     /// A call to an overload that has a counterpart taking a state: <c>For(int, int, Action&lt;int&gt;)</c>,
     /// <c>ForBatched(int, Action&lt;int, int&gt;)</c>, the <c>ForEach</c> overloads taking an <c>Action&lt;T&gt;</c>,
-    /// and the <c>For</c>/<c>ForEach</c> overloads with a per-batch local (over a list).
+    /// and the <c>For</c>/<c>ForEach</c> overloads with a per-batch local; also <c>ForEach(ConcurrentCollector&lt;T&gt;, ValueAction&lt;T&gt;)</c>,
+    /// which has none.
     /// </summary>
     private static DispatcherCall GetDispatcherCall(InvocationExpressionSyntax invocation, IMethodSymbol method)
     {
@@ -105,7 +121,8 @@ public static partial class CodeUpgrades
 
         var local = parameters.Any(x => x.Name == "initializeLocal");
         var callbackIndex = local ? parameters.IndexOf(parameters.First(x => x.Name == "initializeLocal")) : parameters.Length - 1;
-        if (!local && !IsAction(parameters[^1].Type))
+        var byRef = parameters[^1].Type is INamedTypeSymbol { TypeKind: TypeKind.Delegate, Name: "ValueAction" };
+        if (!local && !byRef && !IsAction(parameters[^1].Type))
             return null;
 
         var known = (method.Name, parameters.Length, local) switch
@@ -114,7 +131,7 @@ public static partial class CodeUpgrades
             ("ForBatched", 2, false) => ["from", "toExclusive"],
             ("ForEach", 2, false) => ["item"],
             ("For", 5, true) => ["index", "local"],
-            ("ForEach", 4, true) when !IsDictionary(parameters[0].Type) => ["item", "local"],
+            ("ForEach", 4, true) => ["item", "local"],
             _ => (string[])null,
         };
         if (known is null)
@@ -124,10 +141,9 @@ public static partial class CodeUpgrades
         if (arguments.Count == 0)
             return null;
         var span = TextSpan.FromBounds(arguments.Min(x => x.SpanStart), arguments.Max(x => x.Span.End));
-        return new DispatcherCall(invocation, method, span, local, known);
+        return new DispatcherCall(invocation, method, span, local, known, byRef);
 
         static bool IsAction(ITypeSymbol type) => type is INamedTypeSymbol { TypeKind: TypeKind.Delegate, Name: "Action" } action && action.ContainingNamespace?.ToDisplayString() == "System";
-        static bool IsDictionary(ITypeSymbol type) => type is INamedTypeSymbol { Name: "Dictionary", Arity: 2 };
     }
 
     private static ArgumentSyntax FindArgument(InvocationExpressionSyntax invocation, IMethodSymbol method, int index)
@@ -138,7 +154,8 @@ public static partial class CodeUpgrades
             ?? (index < arguments.Count && arguments[index].NameColon is null ? arguments[index] : null);
     }
 
-    private static List<TextChange> MoveCallback(SemanticModel semanticModel, DispatcherCall call, CancellationToken cancellationToken)
+    /// <param name="reason">Why the call stays, when it does.</param>
+    private static List<TextChange> MoveCallback(SemanticModel semanticModel, DispatcherCall call, out string reason, CancellationToken cancellationToken)
     {
         var invocation = call.Invocation;
         var callback = FindArgument(invocation, call.Method, call.Method.Parameters.Length - 1);
@@ -151,9 +168,12 @@ public static partial class CodeUpgrades
         {
             var parameterNames = GetParameterNames(function, call.ParameterNames);
             if (parameterNames is null || parameterNames.Length != call.ParameterNames.Length)
+            {
+                reason = "the callback is async or static";
                 return null;
+            }
 
-            if (CollectCaptures(semanticModel, [function], cancellationToken) is not { } captures)
+            if (CollectCaptures(semanticModel, [function], out reason, cancellationToken) is not { } captures)
                 return null;
 
             var stateName = UniqueName(semanticModel, function, captures.Count == 0 ? "_" : "state", parameterNames);
@@ -173,7 +193,10 @@ public static partial class CodeUpgrades
             // A method group: an instance method keeps its receiver as the state
             var parameterNames = method.Parameters.Select(x => x.Name).ToArray();
             if (parameterNames.Length != call.ParameterNames.Length || parameterNames.Contains("state") || parameterNames.Contains("_"))
+            {
+                reason = $"a parameter of `{method.Name}` is named `state` or `_`";
                 return null;
+            }
 
             var arguments = string.Join(", ", parameterNames);
             var methodName = expression is MemberAccessExpressionSyntax memberAccess ? memberAccess.Name.ToString() : expression.ToString();
@@ -185,7 +208,10 @@ public static partial class CodeUpgrades
             else
             {
                 if (expression is MemberAccessExpressionSyntax { Expression: BaseExpressionSyntax })
+                {
+                    reason = "the callback is a method of `base`";
                     return null;
+                }
                 state = expression is MemberAccessExpressionSyntax { Expression: var target } ? target.ToString() : "this";
                 header = $"static (state, {arguments}) => state.{methodName}({arguments})";
             }
@@ -193,9 +219,11 @@ public static partial class CodeUpgrades
         }
         else
         {
+            reason = "the callback is neither a lambda nor a method";
             return null;
         }
 
+        reason = null;
         changes.Add(new TextChange(headerSpan, header));
         changes.Add(new TextChange(new TextSpan(callback.SpanStart, 0), callback.NameColon is null ? $"{state}, " : $"state: {state}, "));
 
@@ -211,11 +239,17 @@ public static partial class CodeUpgrades
     /// <summary>
     /// Rewrites a call with a per-batch local to a <c>ForBatched</c> that sets up the local, loops over the batch and finalizes it.
     /// </summary>
-    private static TextChange? MoveLocalCallbacks(SemanticModel semanticModel, SourceText text, DispatcherCall call, CancellationToken cancellationToken)
+    /// <param name="reason">Why the call stays, when it does.</param>
+    private static TextChange? MoveLocalCallbacks(SemanticModel semanticModel, SourceText text, DispatcherCall call, out string reason, CancellationToken cancellationToken)
     {
         var invocation = call.Invocation;
         var method = call.Method;
         var isFor = method.Name == "For";
+        if (!isFor && method.OriginalDefinition.Parameters[0].Type is INamedTypeSymbol { Name: "Dictionary", Arity: 2 })
+        {
+            reason = "a dictionary has no index for the loop";
+            return null;
+        }
         var parameterIndex = method.Parameters.Select((x, i) => (x.Name, i)).ToDictionary(x => x.Name, x => x.i);
         var initializeArgument = FindArgument(invocation, method, parameterIndex["initializeLocal"]);
         var actionArgument = FindArgument(invocation, method, parameterIndex["action"]);
@@ -227,7 +261,10 @@ public static partial class CodeUpgrades
             || GetReturnedExpression(initialize) is not { } initialValue
             || actionArgument?.Expression is not LambdaExpressionSyntax action || action.AsyncKeyword != default || action.Modifiers.Any(SyntaxKind.StaticKeyword)
             || GetParameterNames(action, call.ParameterNames) is not [var itemName, var localName])
+        {
+            reason = "its callbacks are not lambdas a loop can take";
             return null;
+        }
 
         LambdaExpressionSyntax finalize = null;
         string finalizeParameter = null;
@@ -235,7 +272,10 @@ public static partial class CodeUpgrades
         {
             if (finalizeArgument.Expression is not LambdaExpressionSyntax finalizeLambda || finalizeLambda.AsyncKeyword != default
                 || GetParameterNames(finalizeLambda, ["local"]) is not [var name])
+            {
+                reason = "its callbacks are not lambdas a loop can take";
                 return null;
+            }
             finalize = finalizeLambda;
             finalizeParameter = name;
         }
@@ -250,20 +290,33 @@ public static partial class CodeUpgrades
         var actionParameters = action is ParenthesizedLambdaExpressionSyntax parenthesizedAction
             ? parenthesizedAction.ParameterList.Parameters.Select(x => semanticModel.GetDeclaredSymbol(x, cancellationToken)).ToArray()
             : [];
-        if (actionFlow is null || !actionFlow.Succeeded || actionParameters.Length != 2 || actionParameters.Any(x => x is null || actionFlow.WrittenInside.Contains(x)))
+        if (actionFlow is null || !actionFlow.Succeeded || actionParameters.Length != 2 || actionParameters.Any(x => x is null))
+        {
+            reason = "its callbacks are not lambdas a loop can take";
             return null;
+        }
+        if (actionParameters.FirstOrDefault(x => actionFlow.WrittenInside.Contains(x)) is { } written)
+        {
+            reason = $"the callback writes its parameter `{written.Name}`, which the loop would share";
+            return null;
+        }
 
         // A return leaves the item, which is a continue in the loop, unless a nested loop would take that continue
         var returns = action.Body is BlockSyntax ? FindOwnReturns(action.Body).ToList() : [];
         if (returns.Any(x => x.Expression is not null || x.Ancestors().TakeWhile(node => node != action.Body).Any(node => node is ForStatementSyntax or ForEachStatementSyntax or WhileStatementSyntax or DoStatementSyntax or ForEachVariableStatementSyntax)))
+        {
+            reason = "a `return` of the callback can't become a `continue` of the loop";
             return null;
+        }
 
         // The loop's names: the names the callbacks used must mean the same inside it
         var initializeNames = initialize.Body.DescendantTokens().Where(x => x.IsKind(SyntaxKind.IdentifierToken)).Select(x => x.ValueText).ToHashSet();
-        if (initializeNames.Contains(itemName) || initializeNames.Contains(localName))
+        if (initializeNames.Contains(itemName) || initializeNames.Contains(localName)
+            || finalize is not null && finalize.Body.DescendantTokens().Any(x => x.IsKind(SyntaxKind.IdentifierToken) && x.ValueText == localName && localName != finalizeParameter))
+        {
+            reason = "the names of its callbacks would clash in the loop";
             return null;
-        if (finalize is not null && finalize.Body.DescendantTokens().Any(x => x.IsKind(SyntaxKind.IdentifierToken) && x.ValueText == localName && localName != finalizeParameter))
-            return null;
+        }
 
         string count, offset = null, collectionText = null;
         if (isFor)
@@ -271,7 +324,10 @@ public static partial class CodeUpgrades
             var fromArgument = FindArgument(invocation, method, parameterIndex["fromInclusive"]);
             var toArgument = FindArgument(invocation, method, parameterIndex["toExclusive"]);
             if (fromArgument is null || toArgument is null || semanticModel.GetConstantValue(fromArgument.Expression, cancellationToken) is not { HasValue: true, Value: int from })
+            {
+                reason = "the range doesn't start at a constant";
                 return null;
+            }
             count = from == 0 ? toArgument.Expression.ToString() : $"{toArgument.Expression} - {from}";
             offset = from == 0 ? null : $" + {from}";
         }
@@ -280,13 +336,16 @@ public static partial class CodeUpgrades
             // The collection is read twice: for its count and in the state
             var collectionArgument = FindArgument(invocation, method, parameterIndex["collection"]);
             if (collectionArgument is null || collectionArgument.Expression.DescendantNodesAndSelf().Any(x => x is InvocationExpressionSyntax or ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax or ElementAccessExpressionSyntax))
+            {
+                reason = "the loop would read the collection twice";
                 return null;
+            }
             collectionText = collectionArgument.Expression.ToString();
             count = $"{collectionText}.Count";
         }
 
         LambdaExpressionSyntax[] functions = finalize is null ? [initialize, action] : [initialize, action, finalize];
-        if (CollectCaptures(semanticModel, functions, cancellationToken) is not { } captures)
+        if (CollectCaptures(semanticModel, functions, out reason, cancellationToken) is not { } captures)
             return null;
 
         var used = functions.SelectMany(x => x.DescendantTokens()).Where(x => x.IsKind(SyntaxKind.IdentifierToken)).Select(x => x.ValueText).Append(itemName).Append(localName).ToArray();
@@ -414,21 +473,27 @@ public static partial class CodeUpgrades
 
     /// <summary>
     /// What <paramref name="functions"/> capture from outside, and where they use it; null when they can't move to a static
-    /// lambda without changing what they do.
+    /// lambda without changing what they do, with the <paramref name="reason"/>.
     /// </summary>
-    private static Captures CollectCaptures(SemanticModel semanticModel, IEnumerable<AnonymousFunctionExpressionSyntax> functions, CancellationToken cancellationToken)
+    private static Captures CollectCaptures(SemanticModel semanticModel, IEnumerable<AnonymousFunctionExpressionSyntax> functions, out string reason, CancellationToken cancellationToken)
     {
         var captures = new Captures();
         foreach (var function in functions)
         {
             var dataFlow = semanticModel.AnalyzeDataFlow(function);
             if (dataFlow is null || !dataFlow.Succeeded)
+            {
+                reason = "the callback can't be analyzed";
                 return null;
+            }
 
             var outside = dataFlow.CapturedInside.Where(x => !x.Locations.Any(location => function.Span.Contains(location.SourceSpan))).ToList();
             // A write to a captured variable would go to the state's copy
-            if (outside.Any(x => x is not IParameterSymbol { IsThis: true } && dataFlow.WrittenInside.Contains(x)))
+            if (outside.FirstOrDefault(x => x is not IParameterSymbol { IsThis: true } && dataFlow.WrittenInside.Contains(x)) is { } written)
+            {
+                reason = $"the callback writes the captured `{written.Name}`";
                 return null;
+            }
 
             foreach (var variable in outside)
             {
@@ -441,7 +506,10 @@ public static partial class CodeUpgrades
                 var type = variable switch { ILocalSymbol local => local.Type, IParameterSymbol parameter => parameter.Type, _ => null };
                 if (type is null || type.TypeKind is TypeKind.Pointer or TypeKind.FunctionPointer || type.IsRefLikeType
                     || variable is ILocalSymbol { IsRef: true } || variable.Name == "self")
+                {
+                    reason = $"the callback captures `{variable.Name}`, which can't go in a state";
                     return null;
+                }
                 if (!captures.Variables.Contains(variable, SymbolEqualityComparer.Default))
                     captures.Variables.Add(variable);
             }
@@ -454,6 +522,7 @@ public static partial class CodeUpgrades
                 switch (node)
                 {
                     case BaseExpressionSyntax:
+                        reason = "the callback uses `base`";
                         return null;
                     case ThisExpressionSyntax:
                         captures.Uses.Add((node, null, false));
@@ -466,7 +535,10 @@ public static partial class CodeUpgrades
 
                         if (symbol is IMethodSymbol { MethodKind: MethodKind.LocalFunction, IsStatic: false } localFunction
                             && !localFunction.Locations.Any(location => function.Span.Contains(location.SourceSpan)))
+                        {
+                            reason = $"the callback calls the local function `{localFunction.Name}`, which isn't static";
                             return null;
+                        }
 
                         if (captures.Variables.Contains(symbol, SymbolEqualityComparer.Default))
                         {
@@ -474,7 +546,10 @@ public static partial class CodeUpgrades
                             var type = symbol is ILocalSymbol local ? local.Type : ((IParameterSymbol)symbol).Type;
                             if (type.IsValueType && !type.IsReadOnly && type.SpecialType == SpecialType.None && type.TypeKind != TypeKind.Enum
                                 && identifier.Parent is MemberAccessExpressionSyntax receiverAccess && receiverAccess.Expression == identifier)
+                            {
+                                reason = $"the callback uses a member of the captured struct `{symbol.Name}`, which could change the state's copy";
                                 return null;
+                            }
                             captures.Uses.Add((identifier, symbol, false));
                         }
                         else if (captures.This && IsImplicitThisMember(identifier, symbol))
@@ -486,6 +561,7 @@ public static partial class CodeUpgrades
                 }
             }
         }
+        reason = null;
         return captures;
     }
 

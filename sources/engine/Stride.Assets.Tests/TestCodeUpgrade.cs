@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
@@ -14,6 +15,7 @@ using Stride.Assets;
 using Stride.Core;
 using Stride.Core.Assets;
 using Stride.Core.Diagnostics;
+using Stride.Core.IO;
 using Xunit;
 using static Stride.Assets.CodeUpgrades;
 
@@ -693,6 +695,109 @@ public class TestCodeUpgrade
         AssertCompiles(result);
     }
 
+    [Fact]
+    public async Task MemberRenameRenamesAnEnumValue()
+    {
+        // The 4.5.10 shape: VRApi.Oculus became VRApi.OpenXR.
+        var source = """
+            namespace TestNs
+            {
+                enum VRApi { Oculus = 0, OpenVR = 1, OpenXR = 3 }
+                enum Other { Oculus }
+                class Usage
+                {
+                    VRApi A() => VRApi.Oculus;
+                    bool B(VRApi api) => api is VRApi.Oculus;
+                    int C(VRApi api) { switch (api) { case VRApi.Oculus: return 1; default: return 0; } }
+                    Other D() => Other.Oculus;
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, Rewrite(MemberRename("TestNs.VRApi", "Oculus", "OpenXR")));
+
+        Assert.Contains("VRApi A() => VRApi.OpenXR;", result);
+        Assert.Contains("api is VRApi.OpenXR;", result);
+        Assert.Contains("case VRApi.OpenXR:", result);
+        Assert.Contains("Other D() => Other.Oculus;", result);
+    }
+
+    private const string RenamedTypeSource = """
+        namespace Old.Compositing
+        {
+            public class VRRendererSettings { public bool Enabled; }
+            public class Other { }
+        }
+        namespace New.VirtualReality
+        {
+            public class VRHeadsetProvider { public bool Enabled; }
+        }
+        """;
+
+    [Fact]
+    public async Task TypeRenameRenamesSimpleReferencesAndImportsTheNamespace()
+    {
+        var source = """
+            using Old.Compositing;
+
+            """ + RenamedTypeSource + """
+
+            namespace UserNs
+            {
+                class Mine : VRRendererSettings { }
+                class Usage
+                {
+                    VRRendererSettings A() => new VRRendererSettings { Enabled = true };
+                    string B() => nameof(VRRendererSettings);
+                    Other C() => null;
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, Rewrite(TypeRename("Old.Compositing.VRRendererSettings", "New.VirtualReality.VRHeadsetProvider")));
+
+        Assert.Equal(1, result.Split("using New.VirtualReality;").Length - 1);
+        Assert.Contains("class Mine : VRHeadsetProvider { }", result);
+        Assert.Contains("VRHeadsetProvider A() => new VRHeadsetProvider { Enabled = true };", result);
+        Assert.Contains("nameof(VRHeadsetProvider)", result);
+        // The other types of the old namespace stay, and so does its using
+        Assert.Contains("Other C() => null;", result);
+        Assert.Contains("using Old.Compositing;", result);
+        AssertCompiles(result);
+    }
+
+    [Fact]
+    public async Task TypeRenameGivesQualifiedReferencesTheNewFullName()
+    {
+        var source = """
+            using Alias = Old.Compositing.VRRendererSettings;
+
+            """ + RenamedTypeSource + """
+
+            namespace UserNs
+            {
+                /// <summary>Uses <see cref="Old.Compositing.VRRendererSettings"/>.</summary>
+                class Usage
+                {
+                    Old.Compositing.VRRendererSettings A() => new global::Old.Compositing.VRRendererSettings();
+                    Alias B() => new Alias();
+                    string C() => nameof(Old.Compositing.VRRendererSettings);
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, Rewrite(TypeRename("Old.Compositing.VRRendererSettings", "New.VirtualReality.VRHeadsetProvider")));
+
+        Assert.Contains("using Alias = New.VirtualReality.VRHeadsetProvider;", result);
+        Assert.Contains("New.VirtualReality.VRHeadsetProvider A() => new global::New.VirtualReality.VRHeadsetProvider();", result);
+        Assert.Contains("Alias B() => new Alias();", result);
+        Assert.Contains("nameof(New.VirtualReality.VRHeadsetProvider)", result);
+        Assert.Contains("""<see cref="New.VirtualReality.VRHeadsetProvider"/>""", result);
+        // Nothing to import: every reference is qualified
+        Assert.DoesNotContain("using New.VirtualReality;", result);
+        AssertCompiles(result);
+    }
+
     // The runner's fold: a step that throws is reported failed and changes nothing, and the steps after it still run
     [Fact]
     public async Task TheFoldReportsWhatEachStepDid()
@@ -799,6 +904,82 @@ public class TestCodeUpgrade
         Assert.Equal((6, "Old → Other"), (missed.Line, missed.Change));
         var line = (await solution.GetDocument(documentId)!.GetTextAsync()).Lines[missed.Line - 1].ToString();
         Assert.StartsWith("New()", line[(missed.Column - 1)..], StringComparison.Ordinal);
+    }
+
+    // Against an older build than the code was written for, each change a step makes is to review, placed in the upgraded code
+    [Fact]
+    public async Task ChangesMadeAgainstAnOlderBuildAreToReview()
+    {
+        var source = """
+            namespace TestNs
+            {
+                class Target { public void Old() { } }
+                class Usage { void A(Target t) => t.Old(); }
+            }
+            """;
+        var (workspace, solution, projectId, documentId) = CreateSolution(source, DocumentationMode.Parse);
+        using var _ = workspace;
+        List<(CodeStep Step, string Id)> steps =
+        [
+            (Rewrite(MemberRename("TestNs.Target", "Old", "New")), "My-1.0.0-C1"),
+            (Custom("Adds a line", async (input, targets, cancellationToken)
+                => input.WithDocumentText(documentId, SourceText.From("// Two\n" + await input.GetDocument(documentId)!.GetTextAsync(cancellationToken)))), "My-1.0.0-C2"),
+        ];
+        var report = new UpgraderReport("My", new PackageVersion("0.9.0"), new PackageVersion("1.0.0"), steps.Select(x => new UpgradeStepInfo(x.Id, x.Step.Title, null)))
+        {
+            CodeBuild = new PackageVersion("0.8.0"),
+        };
+
+        solution = await RoslynCodeUpgradeRunner.ApplyStepsAsync(solution, projectId, steps, report, "Test.csproj", new LoggerResult(), CancellationToken.None);
+
+        Assert.Equal([UpgradeStepStatus.Done, UpgradeStepStatus.Done], report.Steps.Select(x => x.Status));
+        Assert.All(report.Steps, x => Assert.True(x.IsLeftover));
+        var renamed = Assert.Single(report.Steps[0].ChangesToReview);
+        Assert.Equal((5, "Old → New"), (renamed.Line, renamed.Change));
+        var line = (await solution.GetDocument(documentId)!.GetTextAsync()).Lines[renamed.Line - 1].ToString();
+        Assert.StartsWith("New()", line[(renamed.Column - 1)..], StringComparison.Ordinal);
+        Assert.Equal((1, "add // Two"), (report.Steps[1].ChangesToReview.Single().Line, report.Steps[1].ChangesToReview.Single().Change));
+    }
+
+    // Against a build that may lack API the code uses, or without packages the restore lacks, a name a step changes whose code
+    // doesn't bind there, and that the upgrade left, is a place not checked. One bound to a member of the user's own is not what
+    // the step changes.
+    [Fact]
+    public async Task ANameThatDoesNotBindWhereTheStepsRanIsAPlaceNotChecked()
+    {
+        var source = """
+            namespace TestNs
+            {
+                class Target { }
+                class Base { }
+                class Usage { void A(Target t) => t.Old(); }
+                class Derived : Base { public override void Old() { } }
+                class Own { public void Old() { } void B() => Old(); }
+            }
+            """;
+        var (workspace, solution, projectId, _) = CreateSolution(source, DocumentationMode.Parse);
+        using var _ = workspace;
+        List<(CodeStep Step, string Id)> steps = [(Rewrite(MemberRename("TestNs.Target", "Old", "New")), "My-1.0.0-C1")];
+        UpgraderReport Report(string? build) => new("My", new PackageVersion("0.9.0"), new PackageVersion("1.0.0"), steps.Select(x => new UpgradeStepInfo(x.Id, x.Step.Title, null)))
+        {
+            CodeBuild = build is null ? null : new PackageVersion(build),
+        };
+
+        var older = Report("0.8.0");
+        await RoslynCodeUpgradeRunner.ApplyStepsAsync(solution, projectId, steps, older, "Test.csproj", new LoggerResult(), CancellationToken.None);
+        var exact = Report(null);
+        await RoslynCodeUpgradeRunner.ApplyStepsAsync(solution, projectId, steps, exact, "Test.csproj", new LoggerResult(), CancellationToken.None);
+        var leftOut = Report(null);
+        leftOut.PackagesLeftOut = ["Some.Lib"];
+        var leftOutLog = new LoggerResult();
+        await RoslynCodeUpgradeRunner.ApplyStepsAsync(solution, projectId, steps, leftOut, "Test.csproj", leftOutLog, CancellationToken.None);
+
+        Assert.Equal([(5, 41, "Old"), (6, 49, "Old")], older.Steps[0].PlacesNotChecked.Select(x => (x.Line, x.Column, x.Name)));
+        Assert.True(older.Steps[0].IsLeftover);
+        Assert.Equal([(5, 41, "Old"), (6, 49, "Old")], leftOut.Steps[0].PlacesNotChecked.Select(x => (x.Line, x.Column, x.Name)));
+        Assert.Contains(leftOutLog.Messages, x => x.Text.Contains("place(s) whose code doesn't bind without [Some.Lib], which its restore lacks: check them by hand.", StringComparison.Ordinal));
+        // Against the version the code was written for, code that doesn't bind is a build error
+        Assert.Empty(exact.Steps[0].PlacesNotChecked);
     }
 
     // A change a step makes on the code as the user wrote it, in code an earlier step deleted, is not a change left to make
@@ -1350,8 +1531,16 @@ public class TestCodeUpgrade
 
         namespace Stride.Core.Threading
         {
+            public class ConcurrentCollector<T>
+            {
+                public T[] Items;
+                public int Count;
+            }
+
             public static class Dispatcher
             {
+                public delegate void ValueAction<T>(ref T obj);
+
                 public static void For(int fromInclusive, int toExclusive, System.Action<int> action) { }
                 public static void For<TLocal>(int fromInclusive, int toExclusive, System.Func<TLocal> initializeLocal, System.Action<int, TLocal> action, System.Action<TLocal> finalizeLocal = null) { }
                 public static void ForBatched(int items, System.Action<int, int> executeBatch) { }
@@ -1361,6 +1550,7 @@ public class TestCodeUpgrade
                 public static void ForEach<TKey, TValue>(System.Collections.Generic.Dictionary<TKey, TValue> collection, System.Action<System.Collections.Generic.KeyValuePair<TKey, TValue>> action) { }
                 public static void ForEach<TItem, TLocal, TList>(TList collection, System.Func<TLocal> initializeLocal, System.Action<TItem, TLocal> action, System.Action<TLocal> finalizeLocal = null) where TList : System.Collections.Generic.IReadOnlyList<TItem> { }
                 public static void ForEach<TKey, TValue, TLocal>(System.Collections.Generic.Dictionary<TKey, TValue> collection, System.Func<TLocal> initializeLocal, System.Action<System.Collections.Generic.KeyValuePair<TKey, TValue>, TLocal> action, System.Action<TLocal> finalizeLocal = null) { }
+                public static void ForEach<T>(ConcurrentCollector<T> collection, ValueAction<T> action) { }
             }
         }
 
@@ -1463,7 +1653,7 @@ public class TestCodeUpgrade
                 {
                     private readonly List<int> items = new();
 
-                    public void Update(Dictionary<int, int> map, System.Action<int> callback)
+                    public void Update(Dictionary<int, int> map, System.Action<int> callback, ConcurrentCollector<int> collector)
                     {
                         // Writes a captured local
                         var count = 0;
@@ -1479,6 +1669,8 @@ public class TestCodeUpgrade
                         // Calls a local function that captures
                         void Log(int i) => System.Console.WriteLine(i + count);
                         Dispatcher.For(0, 10, i => Log(i));
+                        // Takes the item by ref
+                        Dispatcher.ForEach(collector, (ref int item) => item++);
                     }
                 }
             }
@@ -1488,6 +1680,63 @@ public class TestCodeUpgrade
         var result = await ApplyAsync(source, DispatcherUpgrade);
 
         Assert.Equal(source.ReplaceLineEndings(), result.ReplaceLineEndings());
+        Assert.Equal(
+        [
+            "Dispatcher.For → static lambda with a state: the callback writes the captured `count`",
+            "Dispatcher.ForEach → static lambda with a state: a dictionary has no index for the loop",
+            "Dispatcher.For → static lambda with a state: the range doesn't start at a constant",
+            "Dispatcher.For → static lambda with a state: the callback writes its parameter `list`, which the loop would share",
+            "Dispatcher.For → static lambda with a state: the callback is neither a lambda nor a method",
+            "Dispatcher.For → static lambda with a state: the callback calls the local function `Log`, which isn't static",
+            "Dispatcher.ForEach → static lambda with a state: the callback takes the item by `ref`, and the new `ForEach` passes it by value",
+        ], (await ReportAsync(source, DispatcherUpgrade)).MissedChanges.Select(x => x.Change));
+    }
+
+    // What the runner reports of a step run alone on source
+    private static async Task<UpgradeStepResult> ReportAsync(string source, CodeStep step)
+    {
+        var (workspace, solution, projectId, documentId) = CreateSolution(source, DocumentationMode.Parse);
+        using var _ = workspace;
+        var report = new UpgraderReport("My", new PackageVersion("0.9.0"), new PackageVersion("1.0.0"), [new UpgradeStepInfo("My-1.0.0-C1", step.Title, null)]);
+        await RoslynCodeUpgradeRunner.ApplyStepsAsync(solution, projectId, [(step, "My-1.0.0-C1")], report, "Test.csproj", new LoggerResult(), CancellationToken.None);
+        return Assert.Single(report.Steps);
+    }
+
+    // A call left unchanged no longer compiles on the new Dispatcher: the report lists it, at its place in the upgraded code
+    [Fact]
+    public async Task DispatcherCallbacksLeftAloneAreReported()
+    {
+        var source = OldDispatcherSource + """
+            namespace Game
+            {
+                public static class Blocked
+                {
+                    public static int Count()
+                    {
+                        var blocked = 0;
+                        Dispatcher.For(0, 10, i => { blocked = i; });
+                        return blocked;
+                    }
+                }
+            }
+            """;
+        var (workspace, solution, projectId, documentId) = CreateSolution(source, DocumentationMode.Parse);
+        using var _ = workspace;
+        List<(CodeStep Step, string Id)> steps =
+        [
+            (Custom("Adds a line", async (input, targets, cancellationToken)
+                => input.WithDocumentText(documentId, SourceText.From("// One\n" + await input.GetDocument(documentId)!.GetTextAsync(cancellationToken)))), "My-1.0.0-C1"),
+            (DispatcherUpgrade, "My-1.0.0-C2"),
+        ];
+        var report = new UpgraderReport("My", new PackageVersion("0.9.0"), new PackageVersion("1.0.0"), steps.Select(x => new UpgradeStepInfo(x.Id, x.Step.Title, null)));
+
+        solution = await RoslynCodeUpgradeRunner.ApplyStepsAsync(solution, projectId, steps, report, "Test.csproj", new LoggerResult(), CancellationToken.None);
+
+        Assert.Equal([UpgradeStepStatus.Done, UpgradeStepStatus.Partial], report.Steps.Select(x => x.Status));
+        var missed = Assert.Single(report.Steps[1].MissedChanges);
+        Assert.Equal("Dispatcher.For → static lambda with a state: the callback writes the captured `blocked`", missed.Change);
+        var line = (await solution.GetDocument(documentId)!.GetTextAsync()).Lines[missed.Line - 1].ToString();
+        Assert.StartsWith("Dispatcher.For(0, 10, i => { blocked = i; });", line[(missed.Column - 1)..], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1502,9 +1751,10 @@ public class TestCodeUpgrade
 
                     private void Process(int value) { }
 
-                    public void Update()
+                    public void Update(System.Action<int> callback)
                     {
                         Dispatcher.ForEach(groups, group => Dispatcher.ForEach(group, item => Process(item)));
+                        Dispatcher.ForEach(groups, group => Dispatcher.ForEach(group, callback));
                     }
                 }
             }
@@ -1513,6 +1763,13 @@ public class TestCodeUpgrade
         var result = await ApplyAsync(source, DispatcherUpgrade);
 
         Assert.Contains("Dispatcher.ForEach(groups, group => Dispatcher.ForEach(group, this, static (state, item) => state.Process(item)));", result);
+        // The inner call can't move: the outer one does
+        Assert.Contains("Dispatcher.ForEach(groups, callback, static (state, group) => Dispatcher.ForEach(group, state));", result);
+        Assert.Equal(
+        [
+            "Dispatcher.ForEach → static lambda with a state: it holds a `Dispatcher` call that moved",
+            "Dispatcher.ForEach → static lambda with a state: the callback is neither a lambda nor a method",
+        ], (await ReportAsync(source, DispatcherUpgrade)).MissedChanges.Select(x => x.Change));
     }
 
     [Fact]
@@ -1667,6 +1924,36 @@ public class TestCodeUpgrade
         AssertCompiles(result);
     }
 
+    // A file made on Linux or macOS, or checked out with eol=lf, keeps its line endings on Windows, and the other way: in the using
+    // the step adds, and in the member the formatter places in a class written on one line
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public async Task InterfaceMemberAddKeepsTheLineEndingsOfTheFile(string newLine)
+    {
+        var source = string.Join(newLine,
+            "namespace Input",
+            "{",
+            "    public sealed class DeviceCaptureState { }",
+            "    public interface IInputDevice { string Name { get; } }",
+            "}",
+            "namespace TestNs",
+            "{",
+            "    class Mouse : Input.IInputDevice",
+            "    {",
+            "        public string Name => \"Mouse\";",
+            "    }",
+            "    class Split : Input.IInputDevice { public string Name => \"Split\"; }",
+            "}",
+            "");
+
+        var result = await ApplyAsync(source, InterfaceMemberAdd("Input.IInputDevice", "public DeviceCaptureState CaptureState { get; } = new DeviceCaptureState();", "Input"));
+
+        Assert.StartsWith("using Input;", result);
+        Assert.Equal(2, result.Split("public DeviceCaptureState CaptureState").Length - 1);
+        Assert.Equal(result.Replace("\r\n", "\n").Replace("\n", newLine), result);
+    }
+
     [Fact]
     public async Task PropertyOverrideRenameMovesOverridesToTheNewProperty()
     {
@@ -1811,5 +2098,108 @@ public class TestCodeUpgrade
         // The second migration runs on the code the first one changed
         Assert.Contains("protected override bool IsRawPressed(int button) => Trigger > 0;", result);
         AssertCompiles(result.Replace(OldBase, NewBase));
+    }
+
+    [Fact]
+    public void EachFactoryNamesWhatItsReferencesHave()
+    {
+        Assert.Equal(["Old"], Rewrite(MemberRename("TestNs.Target", "Old", "New")).Names);
+        Assert.Equal(["IsSRgb"], Rewrite(MethodToProperty("TestNs.Target", "IsSRgb")).Names);
+        Assert.Equal(["Free"], Rewrite(StaticMemberMove("TestNs.Utilities", "Free", "TestNs.MemoryUtilities")).Names);
+        // A constructor isn't named where it is called, the parameter of a named argument is
+        Assert.Equal(["count"], Rewrite(ParameterRename("TestNs.Target", ".ctor", "count", "indexCount")).Names);
+        Assert.Null(Rewrite(MemberRename("TestNs.Target", "op_Addition", "op_Subtraction")).Names);
+        // An attribute is written with or without its suffix; a generic type without its arity
+        Assert.Equal(["ThingAttribute", "Thing"], Rewrite(TypeRename("TestNs.ThingAttribute", "TestNs.OtherAttribute")).Names);
+        Assert.Equal(["Box"], Rewrite(TypeRename("TestNs.Box`1", "TestNs.Crate`1")).Names);
+        Assert.Equal(["SharpDX", "Shaders"], RemoveUnusedUsings("SharpDX", "Stride.Core.Shaders").Names);
+        Assert.Equal(["State"], PropertyOverrideRename("TestNs.Device", "State", "RawState", SyntaxKind.ProtectedKeyword).Names);
+        Assert.Equal(["For", "ForEach", "ForBatched"], DispatcherCallbacksToStaticLambdas().Names);
+
+        // A step made of parts has the names of all of them, unless one can't name its own
+        Assert.Equal(["Old", "Other"], Rewrite(MemberRename("TestNs.Target", "Old", "New"), MemberRename("TestNs.Target", "Other", "Next")).Names);
+        Assert.Equal(["Old", "State"], Combine("Both", Rewrite(MemberRename("TestNs.Target", "Old", "New")), PropertyOverrideRename("TestNs.Device", "State", "RawState", SyntaxKind.ProtectedKeyword)).Names);
+        var unnamed = new SymbolRewrite(_ => [], (_, _, _) => { }) { Description = "Change the code" };
+        Assert.Null(Rewrite(MemberRename("TestNs.Target", "Old", "New"), unnamed).Names);
+        Assert.Null(Combine("Both", Rewrite(MemberRename("TestNs.Target", "Old", "New")), Custom("Change the code", (solution, _, _) => Task.FromResult(solution))).Names);
+        Assert.Equal(["Old"], (Rewrite(MemberRename("TestNs.Target", "Old", "New")) with { MayChangeBehaviour = true }).Names);
+
+        // Their matches are found through the types: a derived type, an implementation, needs no name of them
+        Assert.Null(InterfaceMemberAdd("TestNs.IDevice", "public int Count { get; }", "TestNs").Names);
+        Assert.Null(AddAttributeToStaticFieldHolders("TestNs.Key", "TestNs.KeysAttribute").Names);
+        Assert.Null(Custom("Change the code", (solution, _, _) => Task.FromResult(solution)).Names);
+    }
+
+    [Fact]
+    public void TheScanFindsIdentifiersNotCommentsOrStrings()
+    {
+        var file = Path.Combine(Directory.CreateTempSubdirectory("stride-code-scan-").FullName, "Script.cs");
+        try
+        {
+            File.WriteAllText(file, """
+                // Old, in a comment
+                /// <summary>Calls <see cref="Target.Old"/>.</summary>
+                [Thing]
+                class Script
+                {
+                    string name = "Old";
+                    string Text(Target target) => $"{target.Old()}";
+                #if NOT_DEFINED_HERE
+                    void Hidden() => Gone();
+                #endif
+                }
+                """);
+
+            var places = CodeNameScan.Find([file, file + ".missing"], new HashSet<string> { "Old", "Thing", "ThingAttribute", "Gone", "Missing" });
+
+            // The cref and the interpolation; then the attribute as written, and the code a #if leaves out
+            Assert.Equal([2, 7], places["Old"].Select(x => x.Line));
+            Assert.Equal([3], places["Thing"].Select(x => x.Line));
+            Assert.Equal([9], places["Gone"].Select(x => x.Line));
+            Assert.Equal(file, places["Old"][0].Path);
+            Assert.False(places.ContainsKey("ThingAttribute"));
+            Assert.False(places.ContainsKey("Missing"));
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void OnlyTheStepsWhoseNamesTheCodeHasRun()
+    {
+        RuntimeHelpers.RunModuleConstructor(typeof(StridePackageUpgrader).Module.ModuleHandle);
+        var upgrader = AssetRegistry.GetPackageUpgrader("Stride.Engine");
+        var from = new PackageVersion("4.5.4");
+        var file = Path.Combine(Directory.CreateTempSubdirectory("stride-code-plan-").FullName, "Script.cs");
+        try
+        {
+            File.WriteAllText(file, "class Script { Stride.VirtualReality.VRApi Api => Stride.VirtualReality.VRApi.Oculus; }\n");
+            var report = new UpgraderReport(upgrader.Attribute.Name, from, upgrader.Attribute.UpdatedVersionRange.MinVersion, upgrader.GetUpgradeSteps(from));
+            var item = new PendingCodeUpgrade(upgrader, new UFile(Path.ChangeExtension(file, ".csproj")), from) { Report = report, SourceFiles = [file] };
+
+            var plan = RoslynCodeUpgradeRunner.CreatePlan(item);
+
+            // The step of VRApi.Oculus runs; the one of the VR compositing types, which the code doesn't name, is not needed
+            Assert.Contains("Stride-4.5.10-C3", plan.Steps.Select(x => x.Id));
+            Assert.DoesNotContain("Stride-4.5.10-C2", plan.Steps.Select(x => x.Id));
+            Assert.Equal(UpgradeStepStatus.NotRun, report.Find("Stride-4.5.10-C3")!.Status);
+            Assert.Equal(UpgradeStepStatus.NotNeeded, report.Find("Stride-4.5.10-C2")!.Status);
+            Assert.Equal([1], plan.Places["Oculus"].Select(x => x.Line));
+
+            // Without the files, every step runs
+            var unknown = RoslynCodeUpgradeRunner.CreatePlan(new PendingCodeUpgrade(upgrader, item.ProjectFullPath, from));
+            Assert.Contains("Stride-4.5.10-C2", unknown.Steps.Select(x => x.Id));
+
+            // Upgraded without its code steps: each lists the places of its names
+            new RoslynCodeUpgradeRunner().ReportPlaces(item, new LoggerResult());
+            Assert.Contains((1, 79, "Oculus"), report.Find("Stride-4.5.10-C3")!.PlacesNotChecked.Select(x => (x.Line, x.Column, x.Name)));
+            Assert.Empty(report.Find("Stride-4.5.10-C2")!.PlacesNotChecked);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(file)!, recursive: true);
+        }
     }
 }

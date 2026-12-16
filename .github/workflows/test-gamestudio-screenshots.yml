@@ -29,6 +29,10 @@ on:
         default: false
   workflow_call:
     inputs:
+      # A newer .NET SDK to build and run on (test-next-sdk.yml), see the use-sdk action
+      sdk:
+        default: ''
+        type: string
       build-type:
         default: Debug
         type: string
@@ -44,7 +48,7 @@ on:
         required: false
 
 concurrency:
-  group: test-gamestudio-screenshots-${{ github.event.pull_request.number || github.sha }}
+  group: test-gamestudio-screenshots-${{ github.event.pull_request.number || github.sha }}${{ inputs.sdk && format('-sdk-{0}', inputs.sdk) || '' }}
   cancel-in-progress: true
 
 jobs:
@@ -92,6 +96,9 @@ jobs:
         with:
           ref: ${{ github.ref }}
       - uses: ./.github/actions/runner-folders
+      - uses: ./.github/actions/use-sdk
+        with:
+          sdk: ${{ inputs.sdk }}
       - uses: ./.github/actions/unpublished-packages
 
       - name: Configure crash dumps
@@ -174,6 +181,7 @@ jobs:
         env:
           # Called by another workflow: the key it passes. Run on its own (dispatch): the screenshots key.
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY || secrets.ANTHROPIC_API_KEY_SCREENSHOTS }}
+          STRIDE_VISION_USAGE_FILE: ${{ runner.temp }}/vision-usage.tsv
         run: |
           $coverageArgs = if ($env:COVERAGE_SETTINGS) { @('--settings', $env:COVERAGE_SETTINGS) } else { @() }
           dotnet test tests\editor\Stride.Editor.Wpf.Tests\Stride.Editor.Wpf.Tests.csproj `
@@ -190,6 +198,9 @@ jobs:
           mode: save
           lane: Editor-${{ matrix.graphics-api }}-${{ inputs.build-type || 'Debug' }}
           path: sources/editor/Stride.GameStudio.AutoTesting/bin/*/*/cache
+
+      - uses: ./.github/actions/vision-usage
+        if: always()
 
       - name: Publish test report
         if: always()

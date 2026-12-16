@@ -93,6 +93,30 @@ public static partial class NativeLockFile
         }
     }
 
+    /// <summary>
+    ///   Tells whether <see cref="TryAcquireFile"/> can lock byte ranges of a file between streams.
+    /// </summary>
+    /// <remarks>
+    ///   Not on macOS and iOS, nor on the 9p file system (the Windows drives of WSL): there the shared <c>flock</c> that .NET puts on
+    ///   each <see cref="FileStream"/> of the file blocks the byte-range locks of the other streams. <see cref="TryOpenLockedFile"/> works there.
+    /// </remarks>
+    public static bool SupportsByteRangeLocks(FileStream fileStream)
+    {
+        if (OperatingSystem.IsMacOS() || OperatingSystem.IsIOS())
+            return false;
+        if (!OperatingSystem.IsLinux())
+            return true;
+
+        try
+        {
+            return new DriveInfo(fileStream.Name).DriveFormat != "9p";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>Non-blocking lock acquisition that classifies failure for retry decisions.</summary>
     public static FileLockResult TryAcquireFile(FileStream fileStream, long offset, long count, bool exclusive)
     {
@@ -157,6 +181,34 @@ public static partial class NativeLockFile
             UnixUnlock(fileStream, offset, count);
         }
     }
+
+    /// <summary>
+    ///   Opens a file so that the open stream locks the whole file until it is disposed, without waiting.
+    /// </summary>
+    /// <param name="path">The path of the file, created when it doesn't exist.</param>
+    /// <param name="exclusive"><c>true</c> for an exclusive lock; <c>false</c> for a lock shared with other shared locks.</param>
+    /// <returns>The stream that holds the lock, or <c>null</c> while another stream holds a lock that conflicts, in this process too.</returns>
+    /// <remarks>
+    ///   The lock is the share mode of the stream: on Unix, .NET takes it as a <c>flock</c>, which works on macOS and iOS too.
+    ///   There it is no lock when the <c>DOTNET_SYSTEM_IO_DISABLEFILELOCKING</c> environment variable is set.
+    /// </remarks>
+    public static FileStream? TryOpenLockedFile(string path, bool exclusive)
+    {
+        try
+        {
+            return exclusive
+                ? new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None)
+                : new FileStream(path, FileMode.OpenOrCreate, FileAccess.Read, FileShare.ReadWrite);
+        }
+        catch (IOException e) when (e.HResult == LockedFileHResult)
+        {
+            return null;
+        }
+    }
+
+    // The HResult of the IOException when another stream holds the file: ERROR_SHARING_VIOLATION on Windows, else the errno EWOULDBLOCK.
+    private static readonly int LockedFileHResult = OperatingSystem.IsWindows() ? unchecked((int)0x80070020)
+        : OperatingSystem.IsLinux() || OperatingSystem.IsAndroid() ? 11 : 35;
 
     /// <summary>
     ///   Lock on Unix: on Linux/Android, tries OFD locks first (per-handle, like Windows LockFileEx),

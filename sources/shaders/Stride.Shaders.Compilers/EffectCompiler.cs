@@ -4,7 +4,6 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics.CodeAnalysis;
-using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -38,6 +37,10 @@ namespace Stride.Shaders.Compiler
     {
         private bool d3dCompilerLoaded = false;
         private static readonly Object WriterLock = new Object();
+#if STRIDE_PLATFORM_DESKTOP
+        private static readonly Logger Log = GlobalLogger.GetLogger(EffectCompileLog.EffectCompilerModule);
+        private static bool debugFileWriteFailed;
+#endif
 
         private FileShaderLoader? shaderLoader;
 
@@ -61,6 +64,24 @@ namespace Stride.Shaders.Compiler
 #if DEBUG
             = true;
 #endif
+
+        /// <summary>
+        /// Whether a successful compile writes its debug files (SPIR-V, the HLSL of each stage, _meta.txt) to the application cache.
+        /// </summary>
+        /// <remarks>
+        /// A compile with errors always writes its files. Default: true when the STRIDE_SHADER_DEBUG_FILES environment variable is
+        /// 1 or true, else the "Stride.Shaders.WriteDebugFiles" feature switch, or true when it is not set.
+        /// </remarks>
+        public bool WriteDebugFiles { get; set; } = DefaultWriteDebugFiles();
+
+        // The variable is the user's choice at run time, so it wins over a switch set to false at build time.
+        private static bool DefaultWriteDebugFiles()
+        {
+            var variable = Environment.GetEnvironmentVariable("STRIDE_SHADER_DEBUG_FILES");
+            if (variable == "1" || string.Equals(variable, "true", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return !AppContext.TryGetSwitch("Stride.Shaders.WriteDebugFiles", out var enabled) || enabled;
+        }
 
         public EffectCompiler(IVirtualFileProvider fileProvider)
         {
@@ -89,6 +110,9 @@ namespace Stride.Shaders.Compiler
             // The back-end cache is never out of date, but what the old shaders gave is not used again
             hlslBackendCache.Clear();
         }
+
+        protected override string? GetInMemoryShaderSource(string className)
+            => GetFileShaderLoader().SourceManager.TryGetAddedShaderSource(className, out var sourceCode) ? sourceCode : null;
 
         public FileShaderLoader GetFileShaderLoader()
         {
@@ -177,7 +201,9 @@ namespace Stride.Shaders.Compiler
             ResourcesRegisterSeparate: platform is GraphicsPlatform.Direct3D11,
             StripGoogleUserType: platform is GraphicsPlatform.Vulkan,
             // Vulkan and D3D12 (spirv_to_dxil) read the SPIR-V layout; D3D11 packs the HLSL like Direct3D already
-            Direct3DStructuredBufferLayout: platform is GraphicsPlatform.Vulkan or GraphicsPlatform.Direct3D12);
+            Direct3DStructuredBufferLayout: platform is GraphicsPlatform.Vulkan or GraphicsPlatform.Direct3D12,
+            // The other APIs read the offsets of the SPIR-V
+            CBufferStructPadding: platform is GraphicsPlatform.Direct3D11);
 
         public override TaskOrResult<EffectBytecodeCompilerResult> Compile(ShaderMixinSource mixinTree, EffectCompilerParameters effectParameters, CompilerParameters compilerParameters, ObjectId mixinObjectId)
         {
@@ -218,14 +244,8 @@ namespace Stride.Shaders.Compiler
                     log.Error($"SPIR-V validation failed for effect {fullEffectName} (id: {mixinObjectId}): {validationResult.Output}");
             }
 
-            // -------------------------------------------------------
-            // Prepare DynamicCache folder for debug files
 #if STRIDE_PLATFORM_DESKTOP
-            var effectDir = Path.Combine(
-                PlatformFolders.ApplicationCacheDirectory,
-                EffectCompilerCache.GetEffectCacheDirectory(fullEffectName));
-            if (!Directory.Exists(effectDir))
-                Directory.CreateDirectory(effectDir);
+            var effectUrl = EffectCompilerCache.GetEffectCacheDirectory(fullEffectName);
 #endif
 
             if (log.HasErrors)
@@ -233,7 +253,7 @@ namespace Stride.Shaders.Compiler
 #if STRIDE_PLATFORM_DESKTOP
                 if (spirvBytecode is { Length: > 0 })
                     lock (WriterLock)
-                        WriteSpvDebugFiles(effectDir, mixinObjectId.ToString(), spirvBytecode.ToArray(), disassemble: true);
+                        WriteSpvDebugFiles(effectUrl, mixinObjectId.ToString(), spirvBytecode.ToArray(), disassemble: true);
 #endif
                 return new EffectBytecodeCompilerResult(null, log);
             }
@@ -270,6 +290,16 @@ namespace Stride.Shaders.Compiler
             var spirvBytecodeForDebug = spirvBytecode.ToArray();
 #endif
 
+            // A backend that can't compile the module has logged why: keep the module for whoever reads it
+            EffectBytecodeCompilerResult BackendFailed()
+            {
+#if STRIDE_PLATFORM_DESKTOP
+                lock (WriterLock)
+                    WriteSpvDebugFiles(effectUrl, mixinObjectId.ToString(), spirvBytecodeForDebug, disassemble: true);
+#endif
+                return new EffectBytecodeCompilerResult(null, log);
+            }
+
             try
             {
                 if (useSpirvCrossToHlsl)
@@ -288,20 +318,11 @@ namespace Stride.Shaders.Compiler
                         {
                             legalizedSpirv = SpirvTools.LegalizeForHlsl(MemoryMarshal.Cast<byte, uint>(spirvBytecode));
                         }
-                        catch (Exception legalizeException)
+                        catch (InvalidOperationException legalizeException)
                         {
-                            var validationResult = Spirv.Tools.Spv.ValidateBinary(spirvBytecode, targetVulkan: false);
-                            if (!validationResult.IsValid)
-                            {
-                                log.Error($"SPIR-V for effect {fullEffectName} (id: {mixinObjectId}) is invalid and cannot be legalized for HLSL: {validationResult.Output}", legalizeException);
-#if STRIDE_PLATFORM_DESKTOP
-                                // Returning here skips the outer catch, so dump the module that failed to legalize.
-                                lock (WriterLock)
-                                    WriteSpvDebugFiles(effectDir, mixinObjectId.ToString(), spirvBytecodeForDebug, disassemble: true);
-#endif
-                                return new EffectBytecodeCompilerResult(null, log);
-                            }
-                            throw;
+                            // The message has what the validator found, under the rules the legalization uses
+                            log.Error($"SPIR-V for effect {fullEffectName} (id: {mixinObjectId}) cannot be legalized for HLSL: {legalizeException.Message}", legalizeException);
+                            return BackendFailed();
                         }
                         hlslStages = TranslateToHlsl(legalizedSpirv);
                         hlslBackendCache.HlslStages.TryAdd(spirvId, hlslStages);
@@ -364,7 +385,11 @@ namespace Stride.Shaders.Compiler
                     {
                         // Check API
                         Spv2DXIL.spirv_to_dxil_get_version();
-                        CompileDxilPipeline(spirvBytecode, entryPoints, shaderStageBytecodes);
+                        if (CompileDxilPipeline(spirvBytecode, entryPoints, shaderStageBytecodes) is { } dxilError)
+                        {
+                            log.Error($"spirv_to_dxil can't compile effect {fullEffectName} (id: {mixinObjectId}) for Direct3D 12: {dxilError}");
+                            return BackendFailed();
+                        }
                     }
                     else
 #endif
@@ -397,7 +422,7 @@ namespace Stride.Shaders.Compiler
             {
 #if STRIDE_PLATFORM_DESKTOP
                 lock (WriterLock)
-                    WriteSpvDebugFiles(effectDir, mixinObjectId.ToString(), spirvBytecodeForDebug, disassemble: true);
+                    WriteSpvDebugFiles(effectUrl, mixinObjectId.ToString(), spirvBytecodeForDebug, disassemble: true);
 #endif
                 throw;
             }
@@ -407,186 +432,189 @@ namespace Stride.Shaders.Compiler
             // -------------------------------------------------------
             // Write debug files using output hash (content-addressed, shared across inputs with same output)
 #if STRIDE_PLATFORM_DESKTOP
-            var outputHash = bytecode.ComputeId();
-            var shaderBaseFilename = Path.Combine(effectDir, outputHash.ToString());
-            lock (WriterLock) // protect write in case the same shader is created twice
+            if (WriteDebugFiles || log.HasErrors)
             {
-                // Note: we used input hash in previous case because bytecode was not valid, but when available we prefer bytecode hash
-                WriteSpvDebugFiles(effectDir, outputHash.ToString(), spirvBytecodeForDebug, disassemble: false);
-
-                // Write per-stage HLSL
-                foreach (var (suffix, hlslCode) in stageHlslSources)
+                var outputHash = bytecode.ComputeId();
+                var shaderBaseUrl = $"{effectUrl}/{outputHash}";
+                lock (WriterLock) // protect write in case the same shader is created twice
                 {
-                    var stageFile = $"{shaderBaseFilename}_{suffix}.hlsl";
-                    if (!File.Exists(stageFile))
-                        File.WriteAllText(stageFile, hlslCode);
-                }
+                    // Note: we used input hash in previous case because bytecode was not valid, but when available we prefer bytecode hash
+                    WriteSpvDebugFiles(effectUrl, outputHash.ToString(), spirvBytecodeForDebug, disassemble: false);
 
-                if (!File.Exists(shaderBaseFilename + "_meta.txt"))
-                {
-                    var builder = new StringBuilder();
-                    builder.AppendLine("/**************************");
-                    builder.AppendLine("***** Compiler Parameters *****");
-                    builder.AppendLine("***************************");
-                    builder.AppendLine($"@P EffectName: {fullEffectName ?? "(none)"}");
-                    builder.Append(compilerParameters?.ToStringPermutationsDetailed());
-                    builder.AppendLine("***************************");
-                    builder.AppendLine("****   Shader Source   ****");
-                    builder.AppendLine("***************************");
-                    builder.AppendLine("// ShaderSource in C# that generated this EffectBytecode. You can copy-psate it to reproduce it easily in a unit test.");
-                    builder.AppendLine("// Note: Other slightly different ShaderSource inputs might produce the same EffectBytecode, only first one is saved here.");
-                    builder.Append("var shaderSource = ");
-                    builder.AppendLine(mixinTree.ToCode());
-                    builder.AppendLine("***************************");
-
-
-                    if (bytecode.Reflection.ConstantBuffers.Any())
+                    // Write per-stage HLSL
+                    foreach (var (suffix, hlslCode) in stageHlslSources)
                     {
-                        builder.AppendLine("****  ConstantBuffers  ****");
-                        builder.AppendLine("***************************");
-                        foreach (var cBuffer in bytecode.Reflection.ConstantBuffers)
-                        {
-                            builder.AppendLine($"cbuffer {cBuffer.Name} [Size: {cBuffer.Size}]");
-                            foreach (var parameter in cBuffer.Members)
-                            {
-                                builder.AppendLine($"@C    {parameter.RawName} => {parameter.KeyInfo.KeyName} [LogicalGroup: {parameter.LogicalGroup ?? "(none)"}]");
-                            }
-                        }
-                        builder.AppendLine("***************************");
+                        var stageUrl = $"{shaderBaseUrl}_{suffix}.hlsl";
+                        if (!VirtualFileSystem.ApplicationCache.FileExists(stageUrl))
+                            WriteText(stageUrl, hlslCode);
                     }
 
-                    if (bytecode.Reflection.ResourceBindings.Count > 0)
+                    if (!VirtualFileSystem.ApplicationCache.FileExists(shaderBaseUrl + "_meta.txt"))
                     {
-                        builder.AppendLine("******** Resources ********");
+                        var builder = new StringBuilder();
+                        builder.AppendLine("/**************************");
+                        builder.AppendLine("***** Compiler Parameters *****");
+                        builder.AppendLine("***************************");
+                        builder.AppendLine($"@P EffectName: {fullEffectName ?? "(none)"}");
+                        builder.Append(compilerParameters?.ToStringPermutationsDetailed());
+                        builder.AppendLine("***************************");
+                        builder.AppendLine("****   Shader Source   ****");
+                        builder.AppendLine("***************************");
+                        builder.AppendLine("// ShaderSource in C# that generated this EffectBytecode. You can copy-psate it to reproduce it easily in a unit test.");
+                        builder.AppendLine("// Note: Other slightly different ShaderSource inputs might produce the same EffectBytecode, only first one is saved here.");
+                        builder.Append("var shaderSource = ");
+                        builder.AppendLine(mixinTree.ToCode());
                         builder.AppendLine("***************************");
 
-                        // Build sampler state lookup from ResourceGroups entries
-                        var samplerStateByRawName = new Dictionary<string, Graphics.SamplerStateDescription>();
-                        foreach (var group in bytecode.Reflection.ResourceGroups)
-                            foreach (var entry in group.Entries)
-                                if (entry.SamplerStateDescription.HasValue)
-                                    samplerStateByRawName[entry.RawName] = entry.SamplerStateDescription.Value;
 
-                        // Aggregate stages per resource (keyed by RawName) so we can show a bitfield instead of duplicates
-                        var stagesByRawName = new Dictionary<string, (EffectResourceBindingDescription Binding, List<ShaderStage> Stages)>();
-                        foreach (var resource in bytecode.Reflection.ResourceBindings)
+                        if (bytecode.Reflection.ConstantBuffers.Any())
                         {
-                            if (resource.Stage == ShaderStage.None)
-                                continue; // metadata-only entry, will be merged via KeyName
-                            if (!stagesByRawName.TryGetValue(resource.RawName, out var entry))
-                                stagesByRawName[resource.RawName] = (resource, new List<ShaderStage> { resource.Stage });
-                            else
-                                entry.Stages.Add(resource.Stage);
-                        }
-                        // For resources that only have Stage:None (no per-stage entry), include them too
-                        foreach (var resource in bytecode.Reflection.ResourceBindings)
-                        {
-                            if (resource.Stage == ShaderStage.None && !stagesByRawName.ContainsKey(resource.RawName))
-                                stagesByRawName[resource.RawName] = (resource, new List<ShaderStage>());
-                        }
-
-                        // Build cbuffer lookup by name
-                        var cbuffersByName = new Dictionary<string, EffectConstantBufferDescription>();
-                        foreach (var cb in bytecode.Reflection.ConstantBuffers)
-                            cbuffersByName[cb.Name] = cb;
-
-                        // Group by ResourceGroup, then LogicalGroup
-                        var byResourceGroup = new Dictionary<string, List<(EffectResourceBindingDescription Binding, string StageStr)>>();
-                        foreach (var (rawName, (binding, stages)) in stagesByRawName)
-                        {
-                            var rgKey = binding.ResourceGroup ?? "";
-                            if (!byResourceGroup.TryGetValue(rgKey, out var list))
-                                byResourceGroup[rgKey] = list = new();
-                            var stageStr = stages.Count > 0 ? string.Join("|", stages.Select(s => s switch { ShaderStage.Vertex => "VS", ShaderStage.Hull => "HS", ShaderStage.Domain => "DS", ShaderStage.Geometry => "GS", ShaderStage.Pixel => "PS", ShaderStage.Compute => "CS", _ => s.ToString() })) : "None";
-                            list.Add((binding, stageStr));
-                        }
-
-                        foreach (var (resourceGroup, resources) in byResourceGroup)
-                        {
-                            builder.AppendLine($"ResourceGroup: {(string.IsNullOrEmpty(resourceGroup) ? "(Default)" : resourceGroup)}");
-
-                            // Group by LogicalGroup
-                            var byLogicalGroup = new Dictionary<string, List<(EffectResourceBindingDescription Binding, string StageStr)>>();
-                            foreach (var r in resources)
+                            builder.AppendLine("****  ConstantBuffers  ****");
+                            builder.AppendLine("***************************");
+                            foreach (var cBuffer in bytecode.Reflection.ConstantBuffers)
                             {
-                                var lgKey = r.Binding.LogicalGroup ?? "";
-                                if (!byLogicalGroup.TryGetValue(lgKey, out var list))
-                                    byLogicalGroup[lgKey] = list = new();
-                                list.Add(r);
+                                builder.AppendLine($"cbuffer {cBuffer.Name} [Size: {cBuffer.Size}]");
+                                foreach (var parameter in cBuffer.Members)
+                                {
+                                    builder.AppendLine($"@C    {parameter.RawName} => {parameter.KeyInfo.KeyName} [LogicalGroup: {parameter.LogicalGroup ?? "(none)"}]");
+                                }
+                            }
+                            builder.AppendLine("***************************");
+                        }
+
+                        if (bytecode.Reflection.ResourceBindings.Count > 0)
+                        {
+                            builder.AppendLine("******** Resources ********");
+                            builder.AppendLine("***************************");
+
+                            // Build sampler state lookup from ResourceGroups entries
+                            var samplerStateByRawName = new Dictionary<string, Graphics.SamplerStateDescription>();
+                            foreach (var group in bytecode.Reflection.ResourceGroups)
+                                foreach (var entry in group.Entries)
+                                    if (entry.SamplerStateDescription.HasValue)
+                                        samplerStateByRawName[entry.RawName] = entry.SamplerStateDescription.Value;
+
+                            // Aggregate stages per resource (keyed by RawName) so we can show a bitfield instead of duplicates
+                            var stagesByRawName = new Dictionary<string, (EffectResourceBindingDescription Binding, List<ShaderStage> Stages)>();
+                            foreach (var resource in bytecode.Reflection.ResourceBindings)
+                            {
+                                if (resource.Stage == ShaderStage.None)
+                                    continue; // metadata-only entry, will be merged via KeyName
+                                if (!stagesByRawName.TryGetValue(resource.RawName, out var entry))
+                                    stagesByRawName[resource.RawName] = (resource, new List<ShaderStage> { resource.Stage });
+                                else
+                                    entry.Stages.Add(resource.Stage);
+                            }
+                            // For resources that only have Stage:None (no per-stage entry), include them too
+                            foreach (var resource in bytecode.Reflection.ResourceBindings)
+                            {
+                                if (resource.Stage == ShaderStage.None && !stagesByRawName.ContainsKey(resource.RawName))
+                                    stagesByRawName[resource.RawName] = (resource, new List<ShaderStage>());
                             }
 
-                            foreach (var (logicalGroup, lgResources) in byLogicalGroup)
-                            {
-                                builder.AppendLine($"  LogicalGroup: {(string.IsNullOrEmpty(logicalGroup) ? "(Default)" : logicalGroup)}");
+                            // Build cbuffer lookup by name
+                            var cbuffersByName = new Dictionary<string, EffectConstantBufferDescription>();
+                            foreach (var cb in bytecode.Reflection.ConstantBuffers)
+                                cbuffersByName[cb.Name] = cb;
 
-                                foreach (var (binding, stageStr) in lgResources)
+                            // Group by ResourceGroup, then LogicalGroup
+                            var byResourceGroup = new Dictionary<string, List<(EffectResourceBindingDescription Binding, string StageStr)>>();
+                            foreach (var (rawName, (binding, stages)) in stagesByRawName)
+                            {
+                                var rgKey = binding.ResourceGroup ?? "";
+                                if (!byResourceGroup.TryGetValue(rgKey, out var list))
+                                    byResourceGroup[rgKey] = list = new();
+                                var stageStr = stages.Count > 0 ? string.Join("|", stages.Select(s => s switch { ShaderStage.Vertex => "VS", ShaderStage.Hull => "HS", ShaderStage.Domain => "DS", ShaderStage.Geometry => "GS", ShaderStage.Pixel => "PS", ShaderStage.Compute => "CS", _ => s.ToString() })) : "None";
+                                list.Add((binding, stageStr));
+                            }
+
+                            foreach (var (resourceGroup, resources) in byResourceGroup)
+                            {
+                                builder.AppendLine($"ResourceGroup: {(string.IsNullOrEmpty(resourceGroup) ? "(Default)" : resourceGroup)}");
+
+                                // Group by LogicalGroup
+                                var byLogicalGroup = new Dictionary<string, List<(EffectResourceBindingDescription Binding, string StageStr)>>();
+                                foreach (var r in resources)
                                 {
-                                    if (binding.Class == EffectParameterClass.ConstantBuffer && cbuffersByName.TryGetValue(binding.RawName, out var cb))
+                                    var lgKey = r.Binding.LogicalGroup ?? "";
+                                    if (!byLogicalGroup.TryGetValue(lgKey, out var list))
+                                        byLogicalGroup[lgKey] = list = new();
+                                    list.Add(r);
+                                }
+
+                                foreach (var (logicalGroup, lgResources) in byLogicalGroup)
+                                {
+                                    builder.AppendLine($"  LogicalGroup: {(string.IsNullOrEmpty(logicalGroup) ? "(Default)" : logicalGroup)}");
+
+                                    foreach (var (binding, stageStr) in lgResources)
                                     {
-                                        // Find members belonging to this logical group and compute offset/size range
-                                        var lgMembers = new List<EffectValueDescription>();
-                                        foreach (var m in cb.Members)
+                                        if (binding.Class == EffectParameterClass.ConstantBuffer && cbuffersByName.TryGetValue(binding.RawName, out var cb))
                                         {
-                                            var memberLg = m.LogicalGroup ?? "";
-                                            if (memberLg == logicalGroup)
-                                                lgMembers.Add(m);
-                                        }
-                                        if (lgMembers.Count > 0)
-                                        {
-                                            var minOffset = lgMembers.Min(m => m.Offset);
-                                            var maxEnd = lgMembers.Max(m => m.Offset + m.Size);
-                                            builder.AppendLine($"    cbuffer {cb.Name} [slot: {binding.SlotStart}-{binding.SlotStart + binding.SlotCount - 1}, offset: {minOffset}, size: {maxEnd - minOffset}, stage: {stageStr}]");
-                                            foreach (var m in lgMembers)
-                                                builder.AppendLine($"      {m.RawName} => {m.KeyInfo.KeyName} (offset: {m.Offset}, size: {m.Size})");
+                                            // Find members belonging to this logical group and compute offset/size range
+                                            var lgMembers = new List<EffectValueDescription>();
+                                            foreach (var m in cb.Members)
+                                            {
+                                                var memberLg = m.LogicalGroup ?? "";
+                                                if (memberLg == logicalGroup)
+                                                    lgMembers.Add(m);
+                                            }
+                                            if (lgMembers.Count > 0)
+                                            {
+                                                var minOffset = lgMembers.Min(m => m.Offset);
+                                                var maxEnd = lgMembers.Max(m => m.Offset + m.Size);
+                                                builder.AppendLine($"    cbuffer {cb.Name} [slot: {binding.SlotStart}-{binding.SlotStart + binding.SlotCount - 1}, offset: {minOffset}, size: {maxEnd - minOffset}, stage: {stageStr}]");
+                                                foreach (var m in lgMembers)
+                                                    builder.AppendLine($"      {m.RawName} => {m.KeyInfo.KeyName} (offset: {m.Offset}, size: {m.Size})");
+                                            }
+                                            else
+                                            {
+                                                builder.AppendLine($"    cbuffer {cb.Name} [slot: {binding.SlotStart}-{binding.SlotStart + binding.SlotCount - 1}, stage: {stageStr}]");
+                                            }
                                         }
                                         else
                                         {
-                                            builder.AppendLine($"    cbuffer {cb.Name} [slot: {binding.SlotStart}-{binding.SlotStart + binding.SlotCount - 1}, stage: {stageStr}]");
+                                            // Texture, sampler, buffer, etc.
+                                            var slotPrefix = binding.Class switch
+                                            {
+                                                EffectParameterClass.ShaderResourceView => "t",
+                                                EffectParameterClass.UnorderedAccessView => "u",
+                                                EffectParameterClass.Sampler => "s",
+                                                _ => $"slot {binding.SlotStart}"
+                                            };
+                                            var slotStr = slotPrefix is "t" or "u" or "s" ? $"{slotPrefix}{binding.SlotStart}" : slotPrefix;
+                                            var samplerInfo = binding.Class == EffectParameterClass.Sampler && samplerStateByRawName.TryGetValue(binding.RawName, out var sd)
+                                                ? $" {{Filter={sd.Filter}, Compare={sd.CompareFunction}}}"
+                                                : binding.Class == EffectParameterClass.Sampler ? " {NO SAMPLER STATE}" : "";
+                                            builder.AppendLine($"    {binding.RawName} => {binding.KeyInfo.KeyName} [{slotStr}, stage: {stageStr}]{samplerInfo}");
                                         }
-                                    }
-                                    else
-                                    {
-                                        // Texture, sampler, buffer, etc.
-                                        var slotPrefix = binding.Class switch
-                                        {
-                                            EffectParameterClass.ShaderResourceView => "t",
-                                            EffectParameterClass.UnorderedAccessView => "u",
-                                            EffectParameterClass.Sampler => "s",
-                                            _ => $"slot {binding.SlotStart}"
-                                        };
-                                        var slotStr = slotPrefix is "t" or "u" or "s" ? $"{slotPrefix}{binding.SlotStart}" : slotPrefix;
-                                        var samplerInfo = binding.Class == EffectParameterClass.Sampler && samplerStateByRawName.TryGetValue(binding.RawName, out var sd)
-                                            ? $" {{Filter={sd.Filter}, Compare={sd.CompareFunction}}}"
-                                            : binding.Class == EffectParameterClass.Sampler ? " {NO SAMPLER STATE}" : "";
-                                        builder.AppendLine($"    {binding.RawName} => {binding.KeyInfo.KeyName} [{slotStr}, stage: {stageStr}]{samplerInfo}");
                                     }
                                 }
                             }
+                            builder.AppendLine("****************************");
                         }
-                        builder.AppendLine("****************************");
-                    }
 
-                    if (bytecode.HashSources.Count > 0)
-                    {
-                        builder.AppendLine("*****     Sources     *****");
-                        builder.AppendLine("***************************");
-                        foreach (var hashSource in bytecode.HashSources)
+                        if (bytecode.HashSources.Count > 0)
                         {
-                            builder.AppendLine($"@S    {hashSource.Key} => {hashSource.Value}");
+                            builder.AppendLine("*****     Sources     *****");
+                            builder.AppendLine("***************************");
+                            foreach (var hashSource in bytecode.HashSources)
+                            {
+                                builder.AppendLine($"@S    {hashSource.Key} => {hashSource.Value}");
+                            }
+                            builder.AppendLine("***************************");
                         }
-                        builder.AppendLine("***************************");
-                    }
 
-                    if (bytecode.Stages.Length > 0)
-                    {
-                        builder.AppendLine("*****     Stages      *****");
-                        builder.AppendLine("***************************");
-                        builder.Append(stageStringBuilder);
-                        builder.AppendLine("***************************");
-                    }
-                    builder.AppendLine("*************************/");
+                        if (bytecode.Stages.Length > 0)
+                        {
+                            builder.AppendLine("*****     Stages      *****");
+                            builder.AppendLine("***************************");
+                            builder.Append(stageStringBuilder);
+                            builder.AppendLine("***************************");
+                        }
+                        builder.AppendLine("*************************/");
 
-                    File.WriteAllText(shaderBaseFilename + "_meta.txt", builder.ToString());
+                        WriteText(shaderBaseUrl + "_meta.txt", builder.ToString());
+                    }
                 }
             }
 #endif
@@ -625,7 +653,8 @@ namespace Stride.Shaders.Compiler
         /// Compile SPIR-V to DXIL for all stages in a single linked call. Needed so spirv_to_dxil
         /// can match PS inputs to VS outputs correctly when some varyings are unused.
         /// </summary>
-        private static unsafe void CompileDxilPipeline(ReadOnlySpan<byte> spirvBytecode, List<InterfaceProcessor.EntryPointInfo> entryPoints, List<ShaderBytecode> shaderStageBytecodes)
+        /// <returns>Null on success, otherwise what spirv_to_dxil logged about the failure.</returns>
+        private static unsafe string? CompileDxilPipeline(ReadOnlySpan<byte> spirvBytecode, List<InterfaceProcessor.EntryPointInfo> entryPoints, List<ShaderBytecode> shaderStageBytecodes)
         {
             var runtimeConf = new RuntimeConf
             {
@@ -682,12 +711,7 @@ namespace Stride.Shaders.Compiler
                     }
 
                     if (!Spv2DXIL.spirv_to_dxil_pipeline(stages, entryPoints.Count, ValidatorVersion.DXIL_VALIDATOR_1_4, ref runtimeConf, ref logger, outputs))
-                    {
-                        var dumpPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"stride-dxil-fail-{Guid.NewGuid():N}.spv");
-                        System.IO.File.WriteAllBytes(dumpPath, spirvBytecode.ToArray());
-                        var diag = _spvLogSink is { Length: > 0 } sb ? sb.ToString().TrimEnd() : "(no diagnostics from spirv_to_dxil)";
-                        throw new InvalidOperationException($"spirv_to_dxil_pipeline failed; SPIR-V dumped to {dumpPath}\n{diag}");
-                    }
+                        return _spvLogSink is { Length: > 0 } sb ? sb.ToString().TrimEnd() : "(no diagnostics from spirv_to_dxil)";
 
                     for (int i = 0; i < entryPoints.Count; i++)
                     {
@@ -708,10 +732,11 @@ namespace Stride.Shaders.Compiler
                     }
                 }
             }
+            return null;
         }
 
         // Thread-local sink for messages mesa logs through DXILSpirvLogger.log during a single
-        // CompileDxilPipeline call. Drained into the exception text on failure.
+        // CompileDxilPipeline call. Returned as the error on failure.
         [ThreadStatic] private static StringBuilder _spvLogSink;
 
         [System.Runtime.InteropServices.UnmanagedCallersOnly(CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
@@ -728,15 +753,40 @@ namespace Stride.Shaders.Compiler
         /// <summary>
         /// Writes the .spv file, and its disassembly (.spvdis) when <paramref name="disassemble"/> is set. Caller must hold WriterLock.
         /// </summary>
-        private static void WriteSpvDebugFiles(string effectDir, string hashName, byte[] spirvBytecode, bool disassemble)
+        private static void WriteSpvDebugFiles(string effectUrl, string hashName, byte[] spirvBytecode, bool disassemble)
         {
-            var baseFilename = Path.Combine(effectDir, hashName);
-            if (!File.Exists(baseFilename + ".spv"))
-                File.WriteAllBytes(baseFilename + ".spv", spirvBytecode);
+            var baseUrl = $"{effectUrl}/{hashName}";
+            if (!VirtualFileSystem.ApplicationCache.FileExists(baseUrl + ".spv"))
+                WriteBytes(baseUrl + ".spv", spirvBytecode);
             // The disassembly costs more than the compile steps around it: only for a failed compile, where someone reads it.
             // spirv-dis gives it from the .spv otherwise.
-            if (disassemble && !File.Exists(baseFilename + ".spvdis"))
-                File.WriteAllText(baseFilename + ".spvdis", Spirv.Tools.Spv.Dis(SpirvBytecode.CreateFromSpan(spirvBytecode), DisassemblerFlags.Name | DisassemblerFlags.Id | DisassemblerFlags.InstructionIndex));
+            if (disassemble && !VirtualFileSystem.ApplicationCache.FileExists(baseUrl + ".spvdis"))
+                WriteText(baseUrl + ".spvdis", Spirv.Tools.Spv.Dis(SpirvBytecode.CreateFromSpan(spirvBytecode), DisassemblerFlags.Name | DisassemblerFlags.Id | DisassemblerFlags.InstructionIndex));
+        }
+
+        private static void WriteText(string url, string text) => WriteBytes(url, Encoding.UTF8.GetBytes(text));
+
+        /// <summary>
+        /// Writes a debug file to the application cache. A failed write is logged once and does not fail the compile. Caller must hold WriterLock.
+        /// </summary>
+        private static void WriteBytes(string url, byte[] bytes)
+        {
+            try
+            {
+                var folderUrl = url[..url.LastIndexOf('/')];
+                if (!VirtualFileSystem.ApplicationCache.DirectoryExists(folderUrl))
+                    VirtualFileSystem.ApplicationCache.CreateDirectory(folderUrl);
+                using var stream = VirtualFileSystem.ApplicationCache.OpenStream(url, VirtualFileMode.Create, VirtualFileAccess.Write);
+                stream.Write(bytes, 0, bytes.Length);
+            }
+            catch (Exception ex)
+            {
+                if (!debugFileWriteFailed)
+                {
+                    debugFileWriteFailed = true;
+                    Log.Warning($"Can't write a shader debug file to the application cache, and later failures are not logged: {ex.Message}");
+                }
+            }
         }
 #endif
 

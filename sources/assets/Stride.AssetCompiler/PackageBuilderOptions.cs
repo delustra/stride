@@ -15,6 +15,10 @@ namespace Stride.AssetCompiler
 
         public bool Verbose = false;
         public bool Debug = false;
+        // The MSBuild task that runs the compiler gets the verbose lines too, prefixed with their level (StrideExecWithLogLevels).
+        public bool LogLevelPrefixes { get; set; }
+        // Shows the progress of the build, or null for none (a slave).
+        internal IAssetBuildProgressDisplay ProgressDisplay { get; set; }
         // Upgrade verb only: skip the copy-on-write backup of files the in-place upgrade overwrites (on by default).
         public bool NoBackup { get; set; }
         // Upgrade verb only: write every asset in the current format, also the ones the upgrade did not change.
@@ -25,12 +29,20 @@ namespace Stride.AssetCompiler
         public string UpgradeReportPath { get; set; }
         // Upgrade verb only: after a failed step, keep the files as the upgrade left them instead of putting them back.
         public bool KeepPartialUpgrade { get; set; }
+        // Upgrade verb only: after a failed step, ask on the output whether to keep the files, and read the answer on the input.
+        public bool AskOnUpgradeFailure { get; set; }
+        // Upgrade verb only: upgrade the projects whose code steps can't run without them, instead of stopping their upgrade.
+        public bool UpgradeWithoutCodeSteps { get; set; }
+        // Upgrade verb only: when the code steps of projects can't run, ask on the output whether to upgrade them without them.
+        public bool AskWithoutCodeSteps { get; set; }
         // Upgrade verb only: mark the upgrades kept unfinished as finished before the load, and upgrade.
         public bool MarkUpgradeFinished { get; set; }
         // Upgrade verb only: run again the project steps the upgrades kept unfinished left, and upgrade once none is left.
         public bool RetryUnfinishedUpgrade { get; set; }
         // Upgrade verb only: nothing to upgrade, only mark finished or retry the upgrades kept unfinished.
         public bool UnfinishedUpgradeOnly { get; set; }
+        // Upgrade verb only: the version the upgrade starts from, over the version of the record, when the references are above it.
+        public string UpgradeFromVersion { get; set; }
         // Upgrade verb only: put back the files of the last upgrade from its backups, and don't upgrade.
         public bool RevertUpgrade { get; set; }
         // This should not be a list
@@ -77,7 +89,7 @@ namespace Stride.AssetCompiler
         /// </summary>
         public LogMessageType LoggerType
         {
-            get { return Debug ? LogMessageType.Debug : (Verbose ? LogMessageType.Verbose : LogMessageType.Info); }
+            get { return Debug ? LogMessageType.Debug : (Verbose || LogLevelPrefixes ? LogMessageType.Verbose : LogMessageType.Info); }
         }
 
         /// <summary>

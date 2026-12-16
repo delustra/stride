@@ -838,6 +838,9 @@ namespace Stride.Graphics
         ///       int widthAsFloats = texture.CalculateWidth&lt;float>(); // 100 floats
         ///     </code>
         ///   </para>
+        ///   <para>
+        ///     For a block-compressed format, this is the width of a row of blocks.
+        ///   </para>
         /// </remarks>
         /// <exception cref="ArgumentException">
         ///   The largestSize of <see cref="Format"/> and the largestSize of <typeparamref name="TData"/> does not match.
@@ -845,12 +848,9 @@ namespace Stride.Graphics
         /// </exception>
         public unsafe int CalculateWidth<TData>(int mipLevel = 0) where TData : unmanaged
         {
-            var mipWidth = CalculateMipSize(Width, mipLevel);
+            var rowStride = GetMipMapDescription(mipLevel).RowStride;
 
-            var rowStride = mipWidth * Format.SizeInBytes;
-            var dataStrideInBytes = mipWidth * sizeof(TData);
-
-            var (width, rem) = Math.DivRem(rowStride * mipWidth, dataStrideInBytes);
+            var (width, rem) = Math.DivRem(rowStride, sizeof(TData));
 
             if (rem != 0)
                 throw new ArgumentException("sizeof(TData) / sizeof(Format) * Width is not an integer");
@@ -883,9 +883,10 @@ namespace Stride.Graphics
         /// <seealso cref="CalculateWidth{TData}(int)"/>
         public int CalculatePixelDataCount<TData>(int mipLevel = 0) where TData : unmanaged
         {
-            return CalculateWidth<TData>(mipLevel)
-                 * CalculateMipSize(Height, mipLevel)
-                 * CalculateMipSize(Depth, mipLevel);
+            ref readonly var mipmap = ref GetMipMapDescription(mipLevel);
+
+            // A block-compressed format has one row per row of blocks
+            return CalculateWidth<TData>(mipLevel) * mipmap.HeightPacked * mipmap.Depth;
         }
 
         #region Debug
@@ -2057,20 +2058,21 @@ namespace Stride.Graphics
         /// <returns>The slice pitch of the <paramref name="mipLevel"/>, in bytes.</returns>
         internal int ComputeSlicePitch(int mipLevel)
         {
-            return ComputeRowPitch(mipLevel) * CalculateMipSize(Height, mipLevel);
+            Image.ComputePitch(Format, CalculateMipSize(Width, mipLevel), CalculateMipSize(Height, mipLevel), out _, out _, out _, out var rowCount);
+            return ComputeRowPitch(mipLevel) * rowCount;
         }
 
         /// <summary>
         ///   Computes the row pitch for a specific mip-level, i.e. the number of bytes a row of that mip-level occupies in memory,
         ///   including memory alignment considerations.
+        ///   A row of a block-compressed format is a row of blocks.
         /// </summary>
         /// <param name="mipLevel">The mip-level index.</param>
         /// <returns>The row pitch of the <paramref name="mipLevel"/>, in bytes.</returns>
         internal int ComputeRowPitch(int mipLevel)
         {
-            // Round up to 256
-            // TODO: Stale comment?
-            return ((CalculateMipSize(Width, mipLevel) * TexturePixelSize) + TextureRowPitchAlignment - 1) / TextureRowPitchAlignment * TextureRowPitchAlignment;
+            Image.ComputePitch(Format, CalculateMipSize(Width, mipLevel), CalculateMipSize(Height, mipLevel), out var rowPitch, out _, out _, out _);
+            return (rowPitch + TextureRowPitchAlignment - 1) / TextureRowPitchAlignment * TextureRowPitchAlignment;
         }
 
         /// <summary>

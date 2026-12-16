@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using Stride.Core.Diagnostics;
+using Stride.Core.Extensions;
 using Stride.Core.Presentation.Commands;
 using Stride.Core.Presentation.Services;
 using Stride.Core.Presentation.ViewModels;
@@ -15,14 +16,16 @@ namespace Stride.Core.Assets.Editor.ViewModels;
 
 /// <summary>
 /// The banner of the main window while the last upgrade of a project of the session is unfinished (see
-/// <see cref="PackageUpgrader.UnfinishedMetadata"/>), left items to check by hand in its <see cref="UpgradeReportWriter.FileName"/>,
-/// or keeps the backup its records name.
+/// <see cref="PackageUpgrader.UnfinishedMetadata"/>), left items to check by hand in its <see cref="UpgradeReportWriter.FileName"/>
+/// or said there why it stopped, or keeps the backup its records name.
 /// It opens the reports, runs again the steps an unfinished upgrade left or marks it as finished, puts back the files the last
 /// upgrade changed while its records name its backup, and removes the reports and the backups once their items are handled.
 /// </summary>
 /// <remarks>The items of a report, which the user ticks by hand, are not read: the file existing is the signal.</remarks>
 public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
 {
+    private static readonly Logger Log = GlobalLogger.GetLogger(nameof(UpgradeReportBannerViewModel));
+
     private readonly IDispatcherService? dispatcher;
     private readonly List<FileSystemWatcher> watchers = [];
     private readonly ConcurrentDictionary<string, string> owners = new(StringComparer.OrdinalIgnoreCase);
@@ -30,7 +33,6 @@ public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
     private IReadOnlyList<string> reports = [];
     private IReadOnlyList<UnfinishedProject> unfinished = [];
     private IReadOnlyList<ProjectBackups> backups = [];
-    private IReadOnlyList<string> revertFolders = [];
     private bool isVisible;
     private bool hasReports;
     private bool isUnfinished;
@@ -163,10 +165,8 @@ public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
                     .Where(x => x.ProjectPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) && File.Exists(x.ProjectPath))
                     .Select(x => (x.Name, x.ProjectPath, Records: ReadRecords(x.ProjectPath)))
                     .ToList();
-                var projectBackups = records.Where(x => x.Records.Backups.Count > 0).Select(x => new ProjectBackups(x.ProjectPath, x.Records.Backups, [.. x.Records.Backups.Where(Directory.Exists)])).ToList();
                 return (Unfinished: records.Select(x => new UnfinishedProject(x.Name, x.ProjectPath, x.Records.Unfinished)).Where(x => x.Steps.Count > 0).ToList(),
-                    Backups: projectBackups,
-                    RevertFolders: projectBackups.SelectMany(x => x.Folders).Distinct(StringComparer.OrdinalIgnoreCase).Where(UpgradeBackup.CanOpen).ToList());
+                    Backups: records.Where(x => x.Records.Backups.Count > 0).Select(x => new ProjectBackups(x.ProjectPath, x.Records.Backups, [.. x.Records.Backups.Where(UpgradeBackup.CanOpen)])).ToList());
             })
             .ContinueWith(task =>
             {
@@ -180,7 +180,7 @@ public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
 
                 void Set()
                 {
-                    (unfinished, backups, revertFolders) = task.Result;
+                    (unfinished, backups) = task.Result;
                     Refresh();
                 }
             });
@@ -191,9 +191,9 @@ public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
     {
         IsUnfinished = unfinished.Count > 0;
         CanRetry = unfinished.Any(x => x.CanRetry);
-        CanRevert = revertFolders.Count > 0;
         // A backup the records name stays until it is removed, also once the report is deleted by hand: a revert would put it back
         var hasBackup = backups.Any(x => x.ExistingFolders.Count > 0);
+        CanRevert = hasBackup;
         HasReports = Reports.Count > 0;
         IsVisible = IsUnfinished || HasReports || hasBackup;
         CanRemoveReports = !IsUnfinished && (Reports.Count > 0 || hasBackup);
@@ -203,12 +203,23 @@ public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
             (false, true) => Tr._p("Button", "Remove the backup"),
             _ => Tr._p("Button", "Remove the report"),
         };
+        // The upgrade of this load that stopped wrote why in its report
+        var stopped = session?.PackageSession.UpgradeReport.Projects.Where(x => x.Stop is not null).Select(x => (x.ProjectFullPath.GetFileNameWithoutExtension(), x.Stop!)).ToList() ?? [];
+        // The code of a project of this load upgraded without its code steps is to fix by hand
+        var withoutCodeSteps = session?.PackageSession.UpgradeReport.Projects.Where(x => x.Stop is null)
+            .SelectMany(x => x.Upgraders.Where(upgrader => upgrader.CodeStepsSkipped is not null).Select(upgrader => (x.ProjectFullPath.GetFileNameWithoutExtension(), upgrader.CodeStepsSkipped!))).ToList() ?? [];
+        // The code of a project of this load that was migrated against an older build has each change listed to review
+        var olderBuilds = session?.PackageSession.UpgradeReport.Projects.Where(x => x.Stop is null)
+            .SelectMany(x => x.Upgraders.Where(upgrader => upgrader.IsCodeBuildOlder).Select(upgrader => (x.ProjectFullPath.GetFileNameWithoutExtension(), upgrader))).ToList() ?? [];
         Message = (unfinished.Count, Reports.Count, CanRetry) switch
         {
             (1, _, true) => string.Format(Tr._p("Message", "The last upgrade of {0} is unfinished, with {1} step(s) left: retry them, or do them by hand and mark the upgrade as finished."), unfinished[0].Name, unfinished[0].Steps.Count),
             (1, _, false) => string.Format(Tr._p("Message", "The last upgrade of {0} is unfinished, with {1} step(s) left that don't run again: do them by hand, then mark the upgrade as finished."), unfinished[0].Name, unfinished[0].Steps.Count),
             (> 1, _, true) => string.Format(Tr._p("Message", "The last upgrades of {0} projects are unfinished: retry their steps left, or do them by hand and mark the upgrades as finished."), unfinished.Count),
             (> 1, _, false) => string.Format(Tr._p("Message", "The last upgrades of {0} projects are unfinished, with steps left that don't run again: do them by hand, then mark the upgrades as finished."), unfinished.Count),
+            (_, > 0, _) when stopped.Count > 0 => FormatStopped(stopped),
+            (_, > 0, _) when withoutCodeSteps.Count > 0 => FormatWithoutCodeSteps(withoutCodeSteps),
+            (_, > 0, _) when olderBuilds.Count > 0 => FormatOlderBuilds(olderBuilds),
             (_, 0, _) => hasBackup ? Tr._p("Message", "The last upgrade keeps a backup of the files it changed: revert the upgrade, or remove the backup once you checked it.") : string.Empty,
             (_, 1, _) => string.Format(Tr._p("Message", "The last upgrade of {0} left items to check by hand: see {1}, then remove it."), reportNames.GetValueOrDefault(Reports[0]), UpgradeReportWriter.FileName),
             _ => string.Format(Tr._p("Message", "The last upgrades of {0} left items to check by hand: see their {1}, then remove them."), string.Join(", ", Reports.Select(x => reportNames.GetValueOrDefault(x))), UpgradeReportWriter.FileName),
@@ -260,8 +271,52 @@ public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
     }
 
     // A project whose records name the backup folders of the last upgrade, and those of them on this computer: the backup folders
-    // are not in version control, while the records are
+    // are not in version control, while the records are. A folder without its list of files, such as one being deleted, is no
+    // backup: Revert and Remove both offer the same folders.
     private sealed record ProjectBackups(string ProjectPath, IReadOnlyList<string> Folders, IReadOnlyList<string> ExistingFolders);
+
+    // The backup folders on this computer that the records of the projects name
+    private List<string> ExistingBackupFolders() => backups.SelectMany(x => x.ExistingFolders).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>
+    /// What the banner says of the projects whose upgrade stopped before it changed anything: why, when they share the reason.
+    /// </summary>
+    /// <param name="stopped">The name of each of these projects, with why its upgrade stopped.</param>
+    public static string FormatStopped(IReadOnlyCollection<(string Project, UpgradeStop Stop)> stopped)
+    {
+        var names = string.Join(", ", stopped.Select(x => x.Project));
+        var stops = stopped.Select(x => x.Stop).Distinct().ToList();
+        return stops.Count == 1
+            ? string.Format(Tr._p("Message", "The upgrade of {0} stopped before changing anything: {1}"), names, stops[0])
+            : string.Format(Tr._p("Message", "The upgrade of {0} stopped before changing anything: see why in {1}."), names, UpgradeReportWriter.FileName);
+    }
+
+    /// <summary>
+    /// What the banner says of the projects upgraded without their code steps: why, when they share the reason.
+    /// </summary>
+    /// <param name="projects">The name of each of these projects, with why its code steps couldn't run.</param>
+    public static string FormatWithoutCodeSteps(IReadOnlyCollection<(string Project, UpgradeStop Reason)> projects)
+    {
+        var names = string.Join(", ", projects.Select(x => x.Project).Distinct());
+        var reasons = projects.Select(x => x.Reason.Reason).Distinct().ToList();
+        return reasons.Count == 1
+            ? string.Format(Tr._p("Message", "The code of {0} wasn't migrated, as {1}: fix it by hand, from the build errors and the places listed in {2}, then remove it."), names, reasons[0], UpgradeReportWriter.FileName)
+            : string.Format(Tr._p("Message", "The code of {0} wasn't migrated: fix it by hand, from the build errors and the places listed in {1}, then remove it."), names, UpgradeReportWriter.FileName);
+    }
+
+    /// <summary>
+    /// What the banner says of the projects whose code was migrated against an older build than it was written for, as no feed
+    /// has that version: the build, when they share it.
+    /// </summary>
+    /// <param name="projects">The name of each of these projects, with the report of the upgrader whose code steps ran against that build.</param>
+    public static string FormatOlderBuilds(IReadOnlyCollection<(string Project, UpgraderReport Upgrader)> projects)
+    {
+        var names = string.Join(", ", projects.Select(x => x.Project).Distinct());
+        var builds = projects.Select(x => (x.Upgrader.Name, Build: x.Upgrader.CodeBuild, From: x.Upgrader.FromVersion)).Distinct().ToList();
+        return builds.Count == 1
+            ? string.Format(Tr._p("Message", "The code of {0} was migrated against {1} {2}, older than its {3}, which no feed has: check the changes listed in {4}, then remove it."), names, builds[0].Name, builds[0].Build, builds[0].From, UpgradeReportWriter.FileName)
+            : string.Format(Tr._p("Message", "The code of {0} was migrated against older builds than it was written for, as no feed has those versions: check the changes listed in {1}, then remove it."), names, UpgradeReportWriter.FileName);
+    }
 
     /// <summary>
     /// What a revert of the last upgrade does, for the question that offers it, with the files changed since the upgrade.
@@ -334,7 +389,9 @@ public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
             watcher.Deleted += ReportChanged;
             watcher.Renamed += ReportChanged;
             watcher.Changed += ReportChanged;
-            watcher.EnableRaisingEvents = true;
+            // Without a watcher, the banner still updates after its own commands; the next watchers would fail the same way
+            if (!watcher.TryEnableRaisingEvents(Log, "The upgrade reports of the session are not watched: the banner does not update when they change outside the editor."))
+                break;
             watchers.Add(watcher);
         }
         _ = Update();
@@ -414,7 +471,7 @@ public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
 
     private async Task RevertAsync()
     {
-        var folders = revertFolders;
+        var folders = ExistingBackupFolders();
         var question = await Task.Run(() => FormatRevertQuestion(folders));
         var text = Tr._p("Message", "Revert the last upgrade?") + Environment.NewLine + Environment.NewLine + question;
         if (session?.HasUnsavedChanges == true)
@@ -464,7 +521,7 @@ public sealed class UpgradeReportBannerViewModel : ViewModelBase, IDisposable
 
     private async Task RemoveReportsAsync()
     {
-        var folders = backups.SelectMany(x => x.ExistingFolders).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var folders = ExistingBackupFolders();
         var text = (Reports.Count, folders.Count) switch
         {
             (_, 0) => string.Format(Tr._p("Message", "Remove {0}? Do it once you handled every item it lists."), string.Join(", ", Reports)),

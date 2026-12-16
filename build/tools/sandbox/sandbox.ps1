@@ -338,7 +338,7 @@ function Invoke-Start {
                     $lock.lastUsed = Now
                     Write-Json $LockPath $lock
                     Write-Host "sandbox: reusing $($lock.sandboxId), started $($lock.started) (start -Fresh for a new one)"
-                    Copy-Item (Join-Path $KitDir 'in-sandbox\GameStudio.ps1') (Join-Path $WorkDir 'tools') -Force
+                    Copy-Item (Join-Path $KitDir 'in-sandbox\GameStudio.ps1'), (Join-Path $KitDir 'in-sandbox\Launcher.ps1') (Join-Path $WorkDir 'tools') -Force
                     if (-not $previous.ready) { $reuseSetup = $true; break }
                     return
                 } else {
@@ -380,11 +380,11 @@ function Invoke-Start {
             $out = & dotnet build (Join-Path $KitDir $tool) -o (Join-Path $WorkDir 'tools') 2>&1
             if ($LASTEXITCODE -ne 0) { $out | Select-Object -Last 20 | ForEach-Object { Write-Host $_ }; throw "building $tool failed" }
         }
-        Copy-Item (Join-Path $KitDir 'in-sandbox\GameStudio.ps1') (Join-Path $WorkDir 'tools') -Force
+        Copy-Item (Join-Path $KitDir 'in-sandbox\GameStudio.ps1'), (Join-Path $KitDir 'in-sandbox\Launcher.ps1') (Join-Path $WorkDir 'tools') -Force
         Copy-Item (Join-Path $Repo 'global.json') (Join-Path $WorkDir 'global.json') -Force
         # The -devN number of a checkout comes from this file
         $ledger = Join-Path $env:LOCALAPPDATA 'stride\worktree-ids.txt'
-        Remove-Item (Join-Path $WorkDir 'worktree-ids.txt'), (Join-Path $WorkDir 'repo-packages.props') -ErrorAction SilentlyContinue
+        Remove-Item (Join-Path $WorkDir 'worktree-ids.txt'), (Join-Path $WorkDir 'repo-packages.props'), (Join-Path $WorkDir 'NuGet.Config.repo') -ErrorAction SilentlyContinue
         if ($fromRepo -and (Test-Path $ledger)) { Copy-Item $ledger (Join-Path $WorkDir 'worktree-ids.txt') -Force }
         Set-Content (Join-Path $WorkDir 'NuGet.Config.sandbox') (New-NugetConfig $fromRepo) -Encoding UTF8
         if ($fromRepo) {
@@ -403,6 +403,16 @@ function Invoke-Start {
 "@ -Encoding UTF8
             # An imported file newer than a project's outputs makes MSBuild build it again
             (Get-Item (Join-Path $WorkDir 'repo-packages.props')).LastWriteTime = [datetime]'2000-01-01'
+            # The setup puts it in the parent folder of the repo in the sandbox, so that only the repo's paths see it: Game
+            # Studio finds the packages that the .deps.json of a repo DLL names in the host's packages, where the repo restored them
+            Set-Content (Join-Path $WorkDir 'NuGet.Config.repo') @"
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <fallbackPackageFolders>
+    <add key="hostcache" value="$HostCache" />
+  </fallbackPackageFolders>
+</configuration>
+"@ -Encoding UTF8
         }
 
         # Copied to the sandbox's System32 by its setup. The Visual C++ runtime: the engine's native parts need it, and

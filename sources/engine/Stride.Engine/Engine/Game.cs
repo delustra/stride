@@ -26,7 +26,6 @@ using Stride.Rendering.Fonts;
 using Stride.Rendering.Sprites;
 using Stride.Shaders.Compiler;
 using Stride.Streaming;
-using Stride.VirtualReality;
 
 namespace Stride.Engine
 {
@@ -113,11 +112,6 @@ namespace Stride.Engine
         /// Gets the game profiler system.
         /// </summary>
         public GameProfilingSystem ProfilingSystem { get; }
-
-        /// <summary>
-        /// Gets the VR Device System.
-        /// </summary>
-        public VRDeviceSystem VRDeviceSystem { get; }
 
         /// <summary>
         /// Gets the font system.
@@ -220,9 +214,6 @@ namespace Stride.Engine
             ProfilingSystem = new GameProfilingSystem(Services);
             Services.AddService(ProfilingSystem);
 
-            VRDeviceSystem = new VRDeviceSystem(Services);
-            Services.AddService(VRDeviceSystem);
-
             // The systems the loaded packages declare (audio, ...): created now so their services exist, added in Initialize
             CreateDeclaredGameSystems();
 
@@ -232,9 +223,8 @@ namespace Stride.Engine
             Services.AddService<IGraphicsDeviceService>(GraphicsDeviceManager);
 
 #if DEBUG
-            // If DEBUG, default to initializing the graphics device in debug mode
+            // A Debug-built engine asks for the graphics debug device by default; STRIDE_GRAPHICS_DEBUG overrides it (GraphicsDevice)
             GraphicsDeviceManager.DeviceCreationFlags |= DeviceCreationFlags.Debug;
-            GlobalLogger.GetLogger("Game").Info("Debug-built engine: requesting graphics debug device");
 #endif
 
             AutoLoadDefaultSettings = true;
@@ -388,6 +378,10 @@ namespace Stride.Engine
             EffectSystem = new EffectSystem(Services);
             Services.AddService(EffectSystem);
 
+            // The launch flag turns the effect compiler's debug files on in a shipped game
+            if (LaunchParameters.ContainsKey("shader-debug-files"))
+                AppContext.SetSwitch("Stride.Shaders.WriteDebugFiles", true);
+
             // If requested in game settings, compile effects remotely and/or notify new shader requests
             EffectSystem.Compiler = EffectCompilerFactory.CreateEffectCompiler(Content.FileProvider, EffectSystem, Settings?.PackageName, Settings?.EffectCompilation ?? EffectCompilationMode.Local, Settings?.RecordUsedEffects ?? false);
 
@@ -402,9 +396,6 @@ namespace Stride.Engine
                 Streaming.SetStreamingSettings(Settings.GetOrCreateConfiguration<StreamingSettings>());
             GameSystems.Add(Streaming);
             GameSystems.Add(SceneSystem);
-
-            // Add the VR System
-            GameSystems.Add(VRDeviceSystem);
 
             // Add the systems the loaded packages declare (audio, ...), after the engine's own
             foreach (var system in declaredSystems)

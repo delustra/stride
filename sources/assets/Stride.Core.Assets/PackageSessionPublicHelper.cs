@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net) and Silicon Studio Corp. (https://www.siliconstudio.co.jp)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
 using Microsoft.Build.Locator;
@@ -52,14 +53,12 @@ public static class PackageSessionPublicHelper
             // Make sure it is not already loaded (otherwise MSBuildLocator.RegisterDefaults() throws an exception)
             if (!AppDomain.CurrentDomain.GetAssemblies().Any(IsMSBuildAssembly))
             {
-                // We can't use directly RegisterInstance because we want to avoid NuGet verison conflicts (between MSBuild/dotnet one and ours).
-                // More details at https://github.com/microsoft/MSBuildLocator/issues/127
-                // This code should be equivalent to MSBuildLocator.RegisterInstance(MSBuildInstance);
-                //  except that we load everything in another context.
+                // Equivalent to MSBuildLocator.RegisterInstance, except that MSBuild loads in a context of its own, where it gets
+                // the NuGet assemblies of its SDK and Stride keeps its own (https://github.com/microsoft/MSBuildLocator/issues/127).
 
                 ApplyDotNetSdkEnvironmentVariables(msBuildPath);
 
-                var msbuildAssemblyLoadContext = new AssemblyLoadContext("MSBuild");
+                var msbuildAssemblyLoadContext = new MSBuildLoadContext(msBuildPath);
 
                 // Fall back to the SDK directory for MSBuild assemblies. Runs after the NuGet resolver
                 // (registered earlier) so Stride's pinned versions win over name-colliding SDK copies.
@@ -76,12 +75,24 @@ public static class PackageSessionPublicHelper
                 };
             }
 
-            SetupMSBuildCurrentHostForOutOfProc(msBuildPath);
             CheckMSBuildToolset();
 
             // Reset MSBUILD_EXE_PATH once MSBuild is resolved, to not spook child process (had issues with ThisProcess(MSBuild)->CompilerApp(net472): CompilerApp couldn't load MSBuild project properly)
             Environment.SetEnvironmentVariable("MSBUILD_EXE_PATH", null);
             MSBuildPath = msBuildPath;
+        }
+    }
+
+    /// <summary>
+    /// Whether the MSBuild already loaded is the one <see cref="FindAndSetMSBuildVersion(string)"/> picks for
+    /// <paramref name="workingDirectory"/>; true when none is loaded yet.
+    /// </summary>
+    public static bool IsLoadedMSBuildFor(string workingDirectory)
+    {
+        lock (MSBuildLock)
+        {
+            return MSBuildPath == null || string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(FindMSBuildPath(workingDirectory))),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(MSBuildPath)), StringComparison.OrdinalIgnoreCase);
         }
     }
 
@@ -118,6 +129,20 @@ public static class PackageSessionPublicHelper
             $"Please ensure you have the .NET {NetMajorVersion} SDK installed from Microsoft's website");
     }
 
+    // MSBuild evaluates property functions such as GetTargetFrameworkIdentifier with NuGet.Frameworks: it gets the NuGet
+    // assemblies of its SDK, which can be newer than Stride's. Its other dependencies come from the default context.
+    private sealed class MSBuildLoadContext(string msBuildPath) : AssemblyLoadContext("MSBuild")
+    {
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            if (assemblyName.Name?.StartsWith("NuGet.", StringComparison.Ordinal) != true)
+                return null;
+
+            var path = Path.Combine(msBuildPath, assemblyName.Name + ".dll");
+            return File.Exists(path) ? LoadFromAssemblyPath(path) : null;
+        }
+    }
+
     // Function copied from MSBuildLocator.ApplyDotNetSdkEnvironmentVariables. Copyright (c) Microsoft. All rights reserved. Licensed under the MIT license.
     private static void ApplyDotNetSdkEnvironmentVariables(string dotNetSdkPath)
     {
@@ -136,6 +161,14 @@ public static class PackageSessionPublicHelper
         {
             Environment.SetEnvironmentVariable(kvp.Key, kvp.Value);
         }
+
+        // MSBuild starts .NET task hosts (TaskHostFactory) with the dotnet of DOTNET_HOST_PATH: set it as the dotnet CLI and MSBuildLocator do.
+        const string DOTNET_HOST_PATH = nameof(DOTNET_HOST_PATH);
+        var dotnet = Path.GetFullPath(Path.Combine(dotNetSdkPath, "..", "..", OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable(DOTNET_HOST_PATH)) && File.Exists(dotnet))
+        {
+            Environment.SetEnvironmentVariable(DOTNET_HOST_PATH, dotnet);
+        }
     }
 
     private static bool IsMSBuildAssembly(System.Reflection.Assembly assembly)
@@ -146,15 +179,6 @@ public static class PackageSessionPublicHelper
     private static bool IsMSBuildAssembly(System.Reflection.AssemblyName assemblyName)
     {
         return s_msBuildAssemblies.Contains(assemblyName.Name, StringComparer.OrdinalIgnoreCase);
-    }
-
-    private static void SetupMSBuildCurrentHostForOutOfProc(string dotNetSdkPath)
-    {
-        // Workaround for https://github.com/dotnet/msbuild/pull/7013 (dotnet.exe not properly detected by MSBuild so it fallbacks to launching our own executable instead)
-        var currentHostField = typeof(Microsoft.Build.Evaluation.Project).Assembly
-            .GetType("Microsoft.Build.BackEnd.NodeProviderOutOfProcBase")?
-            .GetField("CurrentHost", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-        currentHostField?.SetValue(null, Path.Combine(new DirectoryInfo(dotNetSdkPath).Parent.Parent.FullName, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"));
     }
 
     private static void CheckMSBuildToolset()

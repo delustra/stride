@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using Stride.Shaders.Core;
 using Stride.Shaders.Parsing.SDSL.AST;
 using Stride.Shaders.Spirv;
@@ -17,6 +18,9 @@ public partial class ShaderMixer
     private Dictionary<int, VariableMetadata> variableMetadata = new();
     // Note: cbuffer might share same struct, which is why we store this info per variable instead of per struct (as per OpMemberDecorate was doing)
     private Dictionary<int, CBufferMemberMetadata[]> cbufferMemberMetadata = new();
+
+    [GeneratedRegex("_{2,}")]
+    private static partial Regex UnderscoreRuns();
 
     private static bool IsResourceType(SymbolType type)
         => type is TextureType or SamplerType or BufferType or StructuredBufferType or ByteAddressBufferType or ConstantBufferSymbol;
@@ -164,16 +168,19 @@ public partial class ShaderMixer
         // Collect variables by names
         string? compositionPath = null;
         var shaderNameWithComposition = string.Empty;
+        // After a composition, code belongs to the node that holds it again, such as the entry point wrappers appended at the end
+        var enclosingNodes = new Stack<(string? CompositionPath, string ShaderNameWithComposition)>();
         Dictionary<int, string> prefixes = new();
         foreach (var i in temp)
         {
             if (i.Op == Specification.Op.OpCompositionSDSL && (OpCompositionSDSL)i is { } composition)
             {
+                enclosingNodes.Push((compositionPath, shaderNameWithComposition));
                 compositionPath = composition.CompositionPath;
             }
             else if (i.Op == Specification.Op.OpCompositionEndSDSL)
             {
-                compositionPath = null;
+                (compositionPath, shaderNameWithComposition) = enclosingNodes.Pop();
             }
             else if (i.Op == Specification.Op.OpShaderSDSL && (OpShaderSDSL)i is { } shader)
             {
@@ -209,9 +216,9 @@ public partial class ShaderMixer
                     var updatedName = $"{prefix}.{name.Name}";
                     name.Name = updatedName;
 
-                    // Now, make sure it's all valid HLSL/GLSL characters (this will replace multiple invalid characters with a single underscore)
-                    // Otherwise, EffectReflection RawName won't match
-                    updatedName = SpirvBuilder.RemoveInvalidCharactersFromSymbol(updatedName);
+                    // Make it the name SPIRV-Cross keeps in HLSL, so that the RawName of the reflection matches FXC's:
+                    // only valid characters, and no "__" (HLSL reserves it, SPIRV-Cross collapses underscore runs)
+                    updatedName = UnderscoreRuns().Replace(SpirvBuilder.RemoveInvalidCharactersFromSymbol(updatedName), "_");
                     context.Names[name.Target] = updatedName;
                 }
             }
@@ -277,9 +284,6 @@ public partial class ShaderMixer
         // rule does not exist. See GetFirstUnorderedAccessSlot.
         if (options.ResourcesRegisterSeparate)
             uavSlot = GetFirstUnorderedAccessSlot(context);
-
-        // Structured buffers given Direct3D's tight layout (named in a marker at the end)
-        var tightStructuredBuffers = new List<string>();
 
         // TODO: do this once at root level and reuse for child mixin
         var samplerStates = new Dictionary<int, Graphics.SamplerStateDescription>();
@@ -405,12 +409,8 @@ public partial class ShaderMixer
                             var baseType = structuredBufferType.BaseType;
                             var layout = options.Direct3DStructuredBufferLayout ? SpirvBuilder.StructuredBufferLayout(baseType) : SpirvBuilder.AlignmentRules.StructuredBuffer;
                             if (layout == SpirvBuilder.AlignmentRules.StructuredBufferTight)
-                            {
                                 UseTightLayout(context, structuredBufferType);
-                                tightStructuredBuffers.Add(name);
-                            }
-                            // This will add array stride and offsets decorations
-                            EmitTypeDecorationsRecursively(context, baseType, layout);
+                            LayoutType(context, baseType, TypeModifier.None, layout);
                         }
                         else if (variableType is ByteAddressBufferType byteAddressBufferType)
                         {
@@ -450,7 +450,7 @@ public partial class ShaderMixer
 
                         samplerSlot++;
                     }
-                    else if (variableType is ConstantBufferSymbol)
+                    else if (variableType is ConstantBufferSymbol constantBuffer)
                     {
                         var resolved = effectResourceBinding with
                         {
@@ -472,9 +472,6 @@ public partial class ShaderMixer
                 }
             }
         }
-
-        if (tightStructuredBuffers.Count > 0)
-            context.Add(new OpSourceExtension(SpirvTools.TightStructuredBufferMarker + string.Join(" ", tightStructuredBuffers)));
     }
 
     /// <summary>

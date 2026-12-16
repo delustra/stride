@@ -12,7 +12,8 @@ using NuGet.Versioning;
 namespace Stride.VisualStudio.Commands;
 
 /// <summary>
-/// Opens the current solution in the version-matched Stride Game Studio.
+/// Opens the current solution in the version-matched Stride Game Studio, or brings to the front the Game Studio that
+/// already has it open or is opening it.
 /// </summary>
 [VisualStudioContribution]
 internal sealed class OpenInGameStudioCommand : Command
@@ -31,6 +32,7 @@ internal sealed class OpenInGameStudioCommand : Command
             CommandPlacement.KnownPlacements.ExtensionsMenu,
             CommandPlacement.VsctParent(VsMainMenu, id: SolutionExploreGroup, priority: 0x0200),
         ],
+        VisibleWhen = ExtensionEntrypoint.StrideSolution,
     };
 
     public override async Task ExecuteCommandAsync(IClientContext context, CancellationToken cancellationToken)
@@ -52,6 +54,9 @@ internal sealed class OpenInGameStudioCommand : Command
             return;
         }
 
+        if (RunningGameStudio.TryActivate(solutionPath) is not null)
+            return;
+
         var gameStudio = LocateGameStudio(solutionPath, version);
         if (gameStudio is null)
         {
@@ -66,8 +71,8 @@ internal sealed class OpenInGameStudioCommand : Command
                 UseShellExecute = false,
                 WorkingDirectory = Path.GetDirectoryName(gameStudio)!,
             };
-            // The net8 host exports DOTNET_ROOT*/DOTNET_HOST_PATH; a net10 apphost (Game Studio) that inherits
-            // them fails with "install .NET". Strip them so it resolves .NET from the machine install.
+            // The extension host exports DOTNET_ROOT*/DOTNET_HOST_PATH for the .NET that VS ships; an apphost (Game Studio)
+            // that inherits them fails with "install .NET". Strip them so it resolves .NET from the machine install.
             foreach (var variable in new[] { "DOTNET_ROOT", "DOTNET_ROOT(x86)", "DOTNET_ROOT_X64", "DOTNET_ROOT_ARM64", "DOTNET_HOST_PATH" })
                 startInfo.Environment.Remove(variable);
 

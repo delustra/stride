@@ -4,7 +4,6 @@
 using System.Diagnostics;
 using System.IO.Pipes;
 using Stride.Core.Assets;
-using Stride.Core.CodeEditorSupport.VisualStudio;
 using Stride.Core.Extensions;
 using Stride.Core.IO;
 using Stride.Core.Packages;
@@ -34,6 +33,9 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
     private StrideVersionViewModel? activeVersion;
     private bool isOffline;
     private bool isSynchronizing = true;
+    private string? updateDownloadText;
+    private string? updateDownloadSize;
+    private int updateDownloadProgress;
     private bool isStartingStudio;
     private string currentToolTip;
     private readonly List<(DateTime Time, MessageLevel Level, string Message)> logMessages = [];
@@ -60,8 +62,8 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
 
         DisplayReleaseAnnouncement();
 
-        VsixPackage2019 = new(this, store, store.VsixPackageId, NugetStore.VsixSupportedVsVersion.VS2019);
-        VsixPackage2022 = new(this, store, store.VsixPackageId, NugetStore.VsixSupportedVsVersion.VS2022AndNext);
+        VsixPackage2026 = new(this, store, store.VsixPackageId, NugetStore.VsixSupportedVsVersion.VS2026);
+        VsixPackage2022 = new(this, store, store.VsixPackageId, NugetStore.VsixSupportedVsVersion.VS2022);
         // Commands
         InstallLatestVersionCommand = new AnonymousTaskCommand(ServiceProvider, InstallLatestVersion) { IsEnabled = false };
         OpenUrlCommand = new AnonymousTaskCommand<string>(ServiceProvider, OpenUrl);
@@ -83,9 +85,6 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
         LoadRecentProjects();
         uninstallHelper = new(serviceProvider, store);
         GameStudioSettings.RecentProjectsUpdated += (sender, e) => Dispatcher.InvokeAsync(LoadRecentProjects).Forget();
-        // The release notes keep the images of the theme shown: from the launcher's setting, or the system's
-        if (Avalonia.Application.Current is { } application)
-            application.ActualThemeVariantChanged += (sender, e) => activeReleaseNotes?.ApplyTheme();
     }
 
     /// <summary>Test-only constructor. Skips NuGet, network, and file-system initialisation.</summary>
@@ -117,8 +116,14 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
 
     public IEnumerable<StrideVersionViewModel> StrideVersions => strideVersions;
 
-    public VsixVersionViewModel VsixPackage2019 { get; }
+    /// <summary>
+    /// Gets the Visual Studio extension: Visual Studio 2026 (18.11 and later).
+    /// </summary>
+    public VsixVersionViewModel VsixPackage2026 { get; }
 
+    /// <summary>
+    /// Gets the legacy Visual Studio extension, for Stride 4.3 and older: Visual Studio 2022.
+    /// </summary>
     public VsixVersionViewModel VsixPackage2022 { get; }
 
     /// <summary>
@@ -179,12 +184,7 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
     public ReleaseNotesViewModel ActiveReleaseNotes
     {
         get { return activeReleaseNotes; }
-        set
-        {
-            // Only the shown release notes follow theme changes: the others catch up when they are shown
-            value?.ApplyTheme();
-            SetValue(ref activeReleaseNotes, value);
-        }
+        set { SetValue(ref activeReleaseNotes, value); }
     }
 
     public ObservableList<DocumentationPageViewModel> ActiveDocumentationPages => ActiveVersion.Yield().Concat(StrideVersions).OfType<StrideStoreVersionViewModel>().FirstOrDefault()?.DocumentationPages;
@@ -214,6 +214,18 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
     public bool IsOffline { get { return isOffline; } set { SetValue(ref isOffline, value); } }
 
     public bool IsSynchronizing { get { return isSynchronizing; } set { SetValue(ref isSynchronizing, value); } }
+
+    /// <summary>
+    /// Gets what the window shows while an update of the launcher downloads, or null. The window takes no input meanwhile:
+    /// the launcher closes for the update right after.
+    /// </summary>
+    public string? UpdateDownloadText { get { return updateDownloadText; } private set { SetValue(ref updateDownloadText, value); } }
+
+    /// <summary>Gets the size of that download so far, with its total when known, such as "12.7 / 21.4 MB".</summary>
+    public string? UpdateDownloadSize { get { return updateDownloadSize; } private set { SetValue(ref updateDownloadSize, value); } }
+
+    /// <summary>Gets how far that download is, in percent; -1 while its size is unknown.</summary>
+    public int UpdateDownloadProgress { get { return updateDownloadProgress; } private set { SetValue(ref updateDownloadProgress, value); } }
 
     /// <summary>
     /// Gets whether Game Studio is being started (the recent projects can't start another one meanwhile).
@@ -419,7 +431,12 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
             {
                 try
                 {
-                    await SelfUpdater.SelfUpdate(ServiceProvider, store, _settings.IncludePrereleaseUpdates);
+                    await SelfUpdater.SelfUpdate(ServiceProvider, store, _settings.IncludePrereleaseUpdates, (text, size, progress) => Dispatcher.InvokeAsync(() =>
+                    {
+                        UpdateDownloadText = text;
+                        UpdateDownloadSize = size;
+                        UpdateDownloadProgress = progress;
+                    }).Forget());
                 }
                 catch (Exception e)
                 {
@@ -443,7 +460,7 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
             var newsTask = FetchNewsPages();
 
             await RetrieveServerStrideVersions();
-            await VsixPackage2019.UpdateFromStore();
+            await VsixPackage2026.UpdateFromStore();
             await VsixPackage2022.UpdateFromStore();
             await CheckForFirstInstall();
 
@@ -480,7 +497,7 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
             {
                 await ListLocalStrideVersions();
                 await RetrieveServerStrideVersions();
-                await VsixPackage2019.UpdateFromStore();
+                await VsixPackage2026.UpdateFromStore();
                 await VsixPackage2022.UpdateFromStore();
             });
         }
@@ -806,23 +823,13 @@ public sealed class MainViewModel : DispatcherViewModel, IPackagesLogger, IDispo
                     var versionToInstall = StrideVersions.First(x => x.CanBeDownloaded && x.IsReleaseChannel);
                     await versionToInstall.Download(true);
 
-                    // if VS2022+ is installed (version 17.x+)
-                    if (VsixPackage2022 is { IsLatestVersionInstalled: false, CanBeDownloaded: true } && VisualStudioVersions.AvailableInstances.Any(ide => ide.InstallationVersion.Major >= 17))
+                    // The extension of the Stride version just installed; the legacy one is installed by hand
+                    if (VsixPackage2026 is { IsLatestVersionInstalled: false, CanBeDownloaded: true, IsVisualStudioInstalled: true })
                     {
-                        result = await ServiceProvider.Get<IDialogService>().MessageBoxAsync(string.Format(Strings.AskInstallVSIX, "2022"), MessageBoxButton.YesNo, MessageBoxImage.Question);
+                        result = await ServiceProvider.Get<IDialogService>().MessageBoxAsync(string.Format(Strings.AskInstallVSIX, "2026"), MessageBoxButton.YesNo, MessageBoxImage.Question);
                         if (result == MessageBoxResult.Yes)
                         {
-                            await VsixPackage2022.ExecuteAction();
-                        }
-                    }
-
-                    // if VS2019 is installed (version 16.x)
-                    if (VsixPackage2019 is { IsLatestVersionInstalled: false, CanBeDownloaded: true } && VisualStudioVersions.AvailableInstances.Any(ide => ide.InstallationVersion.Major == 16))
-                    {
-                        result = await ServiceProvider.Get<IDialogService>().MessageBoxAsync(string.Format(Strings.AskInstallVSIX, "2019"), MessageBoxButton.YesNo, MessageBoxImage.Question);
-                        if (result == MessageBoxResult.Yes)
-                        {
-                            await VsixPackage2019.ExecuteAction();
+                            await VsixPackage2026.ExecuteAction();
                         }
                     }
                 }

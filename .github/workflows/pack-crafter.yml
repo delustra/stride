@@ -93,7 +93,9 @@ jobs:
           dotnet-version: 10.0.x
 
       # Package builds take the prerelease suffix from SharedAssemblyInfo.cs (through its generated
-      # overlay); it is rewritten in the working copy only.
+      # overlay); it is rewritten in the working copy only. Since upstream's December 2026 versioning a
+      # fork names its builds with the Distribution fields (-<Distribution>.<DistributionCounter>), which
+      # are empty in the committed file; an older ref still holds a literal NuGetVersionSuffix line.
       - name: Stamp the run number into the version
         shell: pwsh
         run: |
@@ -101,13 +103,19 @@ jobs:
           $s = Get-Content $f -Raw
           $stem = '${{ inputs.version-suffix }}'
           if (-not $stem) { $stem = 'crafter' }
-          $suffix = "-$stem.${{ github.run_number }}"
-          if ($s -notmatch 'NuGetVersionSuffix = ".*?";') {
-            echo "::error::No NuGetVersionSuffix line in $f"
+          $run = '${{ github.run_number }}'
+          if ($s -match 'const string Distribution = ".*?";') {
+            $s = $s -replace 'const string Distribution = ".*?";', "const string Distribution = ""$stem"";"
+            $s = $s -replace 'const string DistributionCounter = ".*?";', "const string DistributionCounter = ""$run"";"
+            $s = $s -replace 'const string DistributionStage = ".*?";', 'const string DistributionStage = "";'
+          } elseif ($s -match 'NuGetVersionSuffix = ".*?";') {
+            $s = $s -replace 'NuGetVersionSuffix = ".*?";', "NuGetVersionSuffix = ""-$stem.$run"";"
+          } else {
+            echo "::error::Neither the Distribution fields nor a NuGetVersionSuffix line in $f"
             exit 1
           }
-          Set-Content $f -NoNewline -Value ($s -replace 'NuGetVersionSuffix = ".*?";', "NuGetVersionSuffix = ""$suffix"";")
-          echo "NuGetVersionSuffix -> $suffix"
+          Set-Content $f -NoNewline -Value $s
+          echo "Version suffix -> -$stem.$run"
 
       # -t:BuildPackages is release.yml's -t:Package without the SignPackage phase, so no
       # signing secrets are needed. StrideBuildPrerequisitesInstaller=false skips the

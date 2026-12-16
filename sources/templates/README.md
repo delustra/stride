@@ -64,6 +64,9 @@ has to go, from the solution folder or from a package folder:
   and writes nothing.
 - **The version:** the packs before Stride 4.4.2 have paths with no `!file` tag, so rewriting them gives
   an error that asks to upgrade the project and writes nothing. They still work when no rewrite is needed.
+- **The files already there:** a pack that would replace files of the package, as when it is added a
+  second time, gives an error that lists them and writes nothing. `--force` replaces them, as with
+  `dotnet new`.
 
 A pack written by hand or saved by an old tool needs the tag too. To add it, run
 `Stride.AssetCompiler upgrade <path to .sdpkg> --resave-all` on the pack.
@@ -135,7 +138,7 @@ dotnet pack sources/templates/Stride.Templates.Games -p:StridePackageBuild=true
 
 In-repo samples are committed at the **version of their last upgrade**, which records the upgrader gates they had, but locally only the `-devN` dev packages exist — so switch them to the local dev version to build/edit (e.g. in GameStudio), and back before committing. `SamplesToDevEngine` rewrites the `Stride.*` references on the engine's number in the sample csprojs to this checkout's dev build (real edits); `SamplesToReleaseEngine` rewrites them back to the committed version. A sample on a lower number needs `UpgradeSamples`.
 
-Each project of a template records the Stride version it is created with in `<StridePackageUpgradeRecord Include="Stride" Version="..." />`, as an upgrade records the version it moved the project to: the preprocessor sets it to the version of the template's Stride references, so the samples don't commit it.
+Each project of a template records the Stride version it is created with in `<StrideUpgradeRecord Include="Stride" Version="..." />`, as an upgrade records the version it moved the project to: the preprocessor sets it to the version of the template's Stride references, so the samples don't commit it.
 
 `Stride.Templates.Games` is engine-versioned. `Stride.Templates.Samples` + `.Games.Starters` + `.AssetPacks` are content-versioned: `StrideSamplesVersion` ([`StrideSamplesVersion.props`](StrideSamplesVersion.props)) is the exact published content version the engine uses. Sample changes are merged like any other change; a release publishes new packs as soon as a sample is on its version (the `Upgrade Samples` workflow moves them), and commits that version. Full details (engine version, `-devN`, the samples release, the release order, the resolver) — including why — are in **[docs/build/versioning.md](../../docs/build/versioning.md)**.
 
@@ -170,6 +173,8 @@ dotnet msbuild build/samples.proj -t:PrepareSamplesForRelease                   
     ```
 
     `Parameters` declares which optional preprocessor-emitted parameters this template opts into. `Icon` and `Screenshots` are relative to the `.sdtpl` file; paths escaping the sample dir (e.g. `../../.sdtpl/shared.png`) are auto-copied into the per-template content at pack time.
+
+    The optional `Offer` key says which dialogs list the template. Without it, the tag decides: a `!TemplateSample` is offered for a new solution (the startup dialog), a `!Template` for an existing one (the new project window). `Offer: NewSolution, ExistingSolution` lists it in both, as `samples/Plugin/Plugin/Plugin.sdtpl` does.
 
 3. **Wire it into a package** by adding a `<StrideSampleTemplate>` item to the appropriate `Stride.Templates.*.csproj`:
 
@@ -231,7 +236,7 @@ copied into the user's project, where a `LICENSE.md` would collide with theirs.
 - **[`sources/tools/Stride.TemplateGenerator/TemplatePreprocessor.cs`](../tools/Stride.TemplateGenerator/TemplatePreprocessor.cs)** — the preprocess pipeline (sample → dotnet new template content). Pipeline steps inline-documented at the top of `Run`.
 - **[`sources/tools/Stride.TemplateGenerator/Program.cs`](../tools/Stride.TemplateGenerator/Program.cs)** — `preprocess-template` and `aggregate-sdtpls` subcommand dispatch.
 - **[`sources/templates/Stride.Templates.Common.targets`](Stride.Templates.Common.targets)** — shared MSBuild logic across the three packages (version derivation, content-versioning via `StrideSamplesVersion`, preprocess+aggregate Exec, auto-pack-deploy, CI safeguards, `StrideInstallTemplate` opt-in target).
-- **[`../../build/samples.proj`](../../build/samples.proj)** — standalone sample version management: `SamplesToDevEngine` / `SamplesToReleaseEngine` (flip in-repo samples between local-dev and clean) and `UpgradeSamples` (full release bump: dev → asset migration → clean). Uses [`StrideSamplesVersion.props`](StrideSamplesVersion.props) (the content-version authority) and [`../targets/Stride.GitVersion.targets`](../sdk/Stride.Build.Sdk/Sdk/Stride.GitVersion.targets) (the `StrideGitVersion` task, shared with `package.proj`).
+- **[`../../build/samples.proj`](../../build/samples.proj)** — standalone sample version management: `SamplesToDevEngine` / `SamplesToReleaseEngine` (flip in-repo samples between local-dev and clean), `UpgradeSamples` (full release bump: dev → asset migration → clean) and `UpgradeNewGame` (the New Game template's HDR and LDR assets, see [versioning.md](../../docs/build/versioning.md#preparing-and-releasing-the-samples)). Uses [`StrideSamplesVersion.props`](StrideSamplesVersion.props) (the content-version authority) and [`../targets/Stride.GitVersion.targets`](../sdk/Stride.Build.Sdk/Sdk/Stride.GitVersion.targets) (the `StrideGitVersion` task, shared with `package.proj`).
 - **[`sources/engine/Stride.Assets/Templates/DotNetNewTemplateBridge.cs`](../engine/Stride.Assets/Templates/DotNetNewTemplateBridge.cs)** — GameStudio side: resolves the four packages (Games at the engine version, the content packages through [`ContentTemplateResolver`](../engine/Stride.Assets/Templates/ContentTemplateResolver.cs), shared by source with the CLI), installs into the editor's isolated TemplateEngine profile, registers each template as a `TemplateDotNetNewDescription` with `TemplateManager`.
 - **[`sources/editor/Stride.Assets.Editor.Wpf/Templates/DotNetNewTemplateGenerator.cs`](../editor/Stride.Assets.Editor.Wpf/Templates/DotNetNewTemplateGenerator.cs)** — GameStudio session integration: dispatches instantiation through the registry, registers per-platform exec projects with the session post-load.
 

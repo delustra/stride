@@ -314,6 +314,31 @@ public class StrideShaderTests
         return data;
     }
 
+    // Its kernel buffer is in rgroup PerDraw: the resource group it had in Stride 4.3, when it was declared in cbuffer PerDraw.
+    // With the generic arguments of SubsurfaceScatteringBlur.
+    [Theory]
+    [InlineData(Stride.Graphics.GraphicsPlatform.Direct3D11)]
+    [InlineData(Stride.Graphics.GraphicsPlatform.Direct3D12)]
+    [InlineData(Stride.Graphics.GraphicsPlatform.Vulkan)]
+    public void SubsurfaceScatteringBlurShaderCompiles(Stride.Graphics.GraphicsPlatform platform)
+    {
+        if (platform != Stride.Graphics.GraphicsPlatform.Vulkan && !OperatingSystem.IsWindows())
+            Assert.Skip("Direct3D shaders are compiled on Windows only");
+
+        using var provider = new FileSystemProvider($"/subsurface-{Guid.NewGuid():N}", AppContext.BaseDirectory);
+        using var compiler = new Stride.Shaders.Compiler.EffectCompiler(provider) { ValidateSpirv = true };
+        compiler.SourceDirectories.Add("assets/Stride/SDSL");
+
+        var mixin = new ShaderMixinSource { Name = "SubsurfaceScatteringBlurEffect" };
+        mixin.Mixins.Add(new ShaderClassSource("SubsurfaceScatteringBlurShader", "true", "false", "false", "256", "25", "0"));
+        var effectParameters = Stride.Shaders.Compiler.EffectCompilerParameters.Default with { Platform = platform };
+        var result = compiler.Compile(mixin, effectParameters, new Stride.Shaders.Compiler.CompilerParameters(), ObjectId.New()).WaitForResult();
+
+        Assert.False(result.CompilationLog.HasErrors, string.Join(Environment.NewLine, result.CompilationLog.Messages.Select(m => m.Text)));
+        var kernel = result.Bytecode.Reflection.ResourceBindings.First(b => b.KeyInfo.KeyName.EndsWith(".KernelBuffer"));
+        Assert.Equal("PerDraw", kernel.ResourceGroup);
+    }
+
     // A pixel shader reads SV_PrimitiveID with no geometry shader, after tessellation, or as written by a geometry shader.
     // The effect compiler runs each graphics API's backend: FXC (Direct3D 11), spirv_to_dxil (Direct3D 12), spirv-val (Vulkan).
     [Theory]
@@ -326,6 +351,38 @@ public class StrideShaderTests
         using var provider = new FileSystemProvider($"/primitiveid-{Guid.NewGuid():N}", AppContext.BaseDirectory);
         using var compiler = new Stride.Shaders.Compiler.EffectCompiler(provider) { ValidateSpirv = true };
         compiler.SourceDirectories.Add("assets/SDSL/CompilerTests");
+
+        var mixin = new ShaderMixinSource { Name = shaderName };
+        mixin.Mixins.Add(new ShaderClassSource(shaderName));
+        var effectParameters = Stride.Shaders.Compiler.EffectCompilerParameters.Default with { Platform = platform };
+        var result = compiler.Compile(mixin, effectParameters, new Stride.Shaders.Compiler.CompilerParameters(), ObjectId.New()).WaitForResult();
+
+        Assert.False(result.CompilationLog.HasErrors, string.Join(Environment.NewLine, result.CompilationLog.Messages.Select(m => m.Text)));
+        Assert.Contains(result.Bytecode.Stages, stage => stage.Stage == ShaderStage.Pixel);
+    }
+
+    public static TheoryData<string, Stride.Graphics.GraphicsPlatform> BoolStreamShadersPerGraphicsApi()
+    {
+        var data = new TheoryData<string, Stride.Graphics.GraphicsPlatform>();
+        foreach (var shaderName in new[] { "StreamBoolVSToPS", "StreamBoolVSToGS" })
+        {
+            foreach (var platform in new[] { Stride.Graphics.GraphicsPlatform.Direct3D11, Stride.Graphics.GraphicsPlatform.Direct3D12, Stride.Graphics.GraphicsPlatform.Vulkan })
+                data.Add(shaderName, platform);
+        }
+        return data;
+    }
+
+    // A bool stream between stages goes as a uint (VUID-StandaloneSpirv-Input-07290). The RenderTests of the same name check its values.
+    [Theory]
+    [MemberData(nameof(BoolStreamShadersPerGraphicsApi))]
+    public void BoolStreamBetweenStagesCompiles(string shaderName, Stride.Graphics.GraphicsPlatform platform)
+    {
+        if (platform != Stride.Graphics.GraphicsPlatform.Vulkan && !OperatingSystem.IsWindows())
+            Assert.Skip("Direct3D shaders are compiled on Windows only");
+
+        using var provider = new FileSystemProvider($"/boolstream-{Guid.NewGuid():N}", AppContext.BaseDirectory);
+        using var compiler = new Stride.Shaders.Compiler.EffectCompiler(provider) { ValidateSpirv = true };
+        compiler.SourceDirectories.Add("assets/SDSL/RenderTests");
 
         var mixin = new ShaderMixinSource { Name = shaderName };
         mixin.Mixins.Add(new ShaderClassSource(shaderName));
@@ -509,6 +566,33 @@ public class StrideShaderTests
         var outputVertices = Assert.Single(ReadExecutionModes(bytecode), m => m.Mode == Stride.Shaders.Spirv.Specification.ExecutionMode.OutputVertices);
         Assert.Equal(hull.Id, outputVertices.EntryPoint);
         Assert.Equal(3u, outputVertices.Parameters[0]);
+    }
+
+    // Vulkan's TessCoord is a float3 (VUID-TessCoord-TessCoord-04389), the float2 parameter reads its xy.
+    // DSQuadNoVaryings passes nothing between the stages: spirv_to_dxil reads its empty stage structs (Direct3D 12).
+    [Theory]
+    [InlineData("DSQuadDomainLocation", Stride.Graphics.GraphicsPlatform.Direct3D11)]
+    [InlineData("DSQuadDomainLocation", Stride.Graphics.GraphicsPlatform.Direct3D12)]
+    [InlineData("DSQuadDomainLocation", Stride.Graphics.GraphicsPlatform.Vulkan)]
+    [InlineData("DSQuadNoVaryings", Stride.Graphics.GraphicsPlatform.Direct3D11)]
+    [InlineData("DSQuadNoVaryings", Stride.Graphics.GraphicsPlatform.Direct3D12)]
+    [InlineData("DSQuadNoVaryings", Stride.Graphics.GraphicsPlatform.Vulkan)]
+    public void QuadDomainShaderReadsFloat2DomainLocation(string shaderName, Stride.Graphics.GraphicsPlatform platform)
+    {
+        if (platform != Stride.Graphics.GraphicsPlatform.Vulkan && !OperatingSystem.IsWindows())
+            Assert.Skip("Direct3D shaders are compiled on Windows only");
+
+        using var provider = new FileSystemProvider($"/quaddomain-{Guid.NewGuid():N}", AppContext.BaseDirectory);
+        using var compiler = new Stride.Shaders.Compiler.EffectCompiler(provider) { ValidateSpirv = true };
+        compiler.SourceDirectories.Add("assets/SDSL/CompilerTests");
+
+        var mixin = new ShaderMixinSource { Name = shaderName };
+        mixin.Mixins.Add(new ShaderClassSource(shaderName));
+        var effectParameters = Stride.Shaders.Compiler.EffectCompilerParameters.Default with { Platform = platform };
+        var result = compiler.Compile(mixin, effectParameters, new Stride.Shaders.Compiler.CompilerParameters(), ObjectId.New()).WaitForResult();
+
+        Assert.False(result.CompilationLog.HasErrors, string.Join(Environment.NewLine, result.CompilationLog.Messages.Select(m => m.Text)));
+        Assert.Contains(result.Bytecode.Stages, stage => stage.Stage == ShaderStage.Domain);
     }
 
     // Vulkan rejects a geometry shader without an invocation count (VUID-VkPipelineShaderStageCreateInfo-stage-00715)

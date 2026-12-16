@@ -56,7 +56,8 @@ public class NativeLockFileTests : IDisposable
             var firstResult = NativeLockFile.TryAcquireFile(first, 0, 100, exclusive: true);
             var secondResult = NativeLockFile.TryAcquireFile(second, 0, 100, exclusive: true);
 
-            if (LockingSupported)
+            // On the 9p file system of WSL, the flock of each stream blocks the byte-range locks of the other: nothing to check there
+            if (NativeLockFile.SupportsByteRangeLocks(first))
             {
                 Assert.Equal(NativeLockFile.FileLockResult.Acquired, firstResult);
                 Assert.Equal(NativeLockFile.FileLockResult.Contended, secondResult);
@@ -64,11 +65,36 @@ public class NativeLockFileTests : IDisposable
                 Assert.Equal(NativeLockFile.FileLockResult.Acquired, NativeLockFile.TryAcquireFile(second, 0, 100, exclusive: true));
                 NativeLockFile.TryUnlockFile(second, 0, 100);
             }
-            else
+            else if (!LockingSupported)
             {
                 Assert.Equal(NativeLockFile.FileLockResult.Unsupported, firstResult);
                 Assert.Equal(NativeLockFile.FileLockResult.Unsupported, secondResult);
             }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void TryOpenLockedFile_ExclusiveExcludesOthers_SharedExcludesExclusive()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"locktest4_{Guid.NewGuid():N}.lock");
+        try
+        {
+            using (var exclusive = NativeLockFile.TryOpenLockedFile(path, exclusive: true))
+            {
+                Assert.NotNull(exclusive);
+                Assert.Null(NativeLockFile.TryOpenLockedFile(path, exclusive: true));
+                Assert.Null(NativeLockFile.TryOpenLockedFile(path, exclusive: false));
+            }
+
+            using var shared1 = NativeLockFile.TryOpenLockedFile(path, exclusive: false);
+            using var shared2 = NativeLockFile.TryOpenLockedFile(path, exclusive: false);
+            Assert.NotNull(shared1);
+            Assert.NotNull(shared2);
+            Assert.Null(NativeLockFile.TryOpenLockedFile(path, exclusive: true));
         }
         finally
         {

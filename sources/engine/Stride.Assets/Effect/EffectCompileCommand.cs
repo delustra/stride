@@ -53,6 +53,24 @@ namespace Stride.Assets.Effect
             writer.Serialize(ref effectName, ArchiveMode.Serialize);
             writer.Serialize(ref compilerParameters, ArchiveMode.Serialize);
             writer.Serialize(ref compilerParameters.EffectParameters, ArchiveMode.Serialize);
+
+            // An edit of the .sdfx changes what the effect mixes, not its name
+            if (ShaderMixinManager.Contains(effectName) && TryGenerate() is { } mixin)
+                writer.Write(ShaderMixinObjectId.Compute(mixin, compilerParameters.EffectParameters));
+
+            // An effect that can't be generated is an error of the command when it runs, with its place in the log
+            ShaderMixinSource TryGenerate()
+            {
+                try
+                {
+                    // On a copy: an effect can set keys of the parameters it gets
+                    return ShaderMixinManager.Generate(effectName, new CompilerParameters(compilerParameters));
+                }
+                catch (Exception)
+                {
+                    return null;
+                }
+            }
         }
 
         protected override void ComputeAssemblyHash(BinarySerializationWriter writer)
@@ -81,8 +99,10 @@ namespace Stride.Assets.Effect
                 permutationCount++;
                 PermutationCount[effectName] = permutationCount;
             }
+            // The parameters of a permutation are many lines: a detail for debugging
+            commandContext.Logger.Verbose($"Compiling permutation #{permutationCount} of effect [{effectName}]");
             // ToStringPermutationsDetailed ends with a line break, and the log listener adds its own
-            commandContext.Logger.Verbose($"Trying permutation #{permutationCount} for effect [{effectName}]: \n{compilerParameters.ToStringPermutationsDetailed()}".TrimEnd());
+            commandContext.Logger.Debug($"Parameters of permutation #{permutationCount} of effect [{effectName}]: \n{compilerParameters.ToStringPermutationsDetailed()}".TrimEnd());
 
             // The permutations of an effect log are old data, not shader corpus captures
             var compilerResults = ShaderCorpusCapture.WithoutRecording(() => compiler.Compile(source, compilerParameters));

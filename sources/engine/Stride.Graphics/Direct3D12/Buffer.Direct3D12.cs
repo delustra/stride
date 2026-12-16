@@ -91,26 +91,6 @@ namespace Stride.Graphics
                     Flags = flags
                 };
             }
-
-            /// <summary>
-            ///   Determines the number of elements and the element format depending on the type of buffer and intended view format.
-            /// </summary>
-            void InitCountAndViewFormat(out int count, ref PixelFormat viewFormat)
-            {
-                if (Description.StructureByteStride == 0)
-                {
-                    // TODO: The way to calculate the count is not always correct depending on the ViewFlags...etc.
-                    count = ViewFlags.HasFlag(BufferFlags.RawBuffer) ? Description.SizeInBytes / sizeof(int) :
-                            ViewFlags.HasFlag(BufferFlags.ShaderResource) ? Description.SizeInBytes / viewFormat.SizeInBytes :
-                            0;
-                }
-                else
-                {
-                    // Structured Buffer
-                    count = Description.SizeInBytes / Description.StructureByteStride;
-                    viewFormat = PixelFormat.None;
-                }
-            }
         }
 
         /// <inheritdoc/>
@@ -244,11 +224,7 @@ namespace Stride.Graphics
 
                 lock (GraphicsDevice.NativeCopyCommandListLock)
                 {
-                    scoped ref var nullPipelineState = ref NullRef<ID3D12PipelineState>();
-                    result = commandList.Reset(GraphicsDevice.NativeCopyCommandAllocator, pInitialState: ref nullPipelineState);
-
-                    if (result.IsFailure)
-                        result.Throw();
+                    GraphicsDevice.ResetCopyCommandList();
 
                     // Buffers implicitly promote to CopyDest and decay back to Common at
                     // ExecuteCommandLists — no explicit barriers needed.
@@ -259,10 +235,7 @@ namespace Stride.Graphics
                     if (result.IsFailure)
                         result.Throw();
 
-                    var copyFenceValue = GraphicsDevice.ExecuteAndWaitCopyQueueGPU();
-
-                    // Make sure any subsequent CPU access (i.e. MapSubresource) will wait for copy command list to be finished
-                    CopyFenceValue = copyFenceValue;
+                    GraphicsDevice.ExecuteAndWaitCopyQueueGPU(this);
                 }
 
                 // Done writing the upload buffer: a replaced one is released only once the GPU is done with it

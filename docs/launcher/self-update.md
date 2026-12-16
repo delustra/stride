@@ -25,7 +25,7 @@ update: [checkpoint] [reinstall-below=<version>] [setup=<url>] [requires-dotnet=
 
 `UpdateLine` reads the rules of the tool. `SelfUpdater.ChooseUpdate` takes the first candidate with `checkpoint`, otherwise the newest one. Only the rules of that package count. Unknown words are skipped, so that a later launcher can add rules without breaking the older ones.
 
-[Stride.Launcher.Release.targets](../../sources/launcher/Stride.Launcher.Release.targets) fills the line of the migration package. The tool packages have `update: reinstall-below=7.0.0` and no `setup=`. A 6.x launcher sees them among its candidates, since they have the same id, but it can't swap its files for a tool: it must reinstall, has no setup to run, and so stays as it is. The migration package, a checkpoint below them, takes it to the tool instead.
+The tool packages have `update: reinstall-below=7.0.0` and no `setup=`. A 6.x launcher sees them among its candidates, since they have the same id, but it can't swap its files for a tool: it must reinstall, has no setup to run, and so stays as it is. The migration package, a checkpoint below them, takes it to the tool instead.
 
 ## Pre-releases
 
@@ -51,6 +51,7 @@ flowchart TD
     Ask["Try again, or Not now<br/>for 7 days"]
     Sdk{"The SDK of its<br/>requires-dotnet is there?"}
     InstallSdk["Windows: offer to install it<br/>elsewhere: say where to get it"]
+    Download["ToolUpdateDownload.DownloadAsync,<br/>its progress over the window"]
     Box["Say that the launcher closes"]
     Script["ToolUpdateScript.StartAsync,<br/>Environment.Exit(0)"]
     Entries["Windows: BootstrapperSetup.RunAsync<br/>Linux: DesktopEntry.Register"]
@@ -65,7 +66,7 @@ flowchart TD
     Ask -- "Try again" --> Sdk
     Ask -- "Not now" --> Entries
     Offer -- "PutOff" --> Entries
-    Sdk -- "yes" --> Box --> Script
+    Sdk -- "yes" --> Download --> Box --> Script
     Sdk -- "no" --> InstallSdk
 ```
 
@@ -73,7 +74,8 @@ flowchart TD
 2. **The choice.** `FindUpdatesAsync` and `ChooseUpdate`, the same choice as the 6.x launchers make. A tool never reinstalls: every tool version is at least the `reinstall-below` of every tool package.
 3. **A version that failed on this machine before.** `FailedUpdate.Offer` asks whether to try again or to put it off for 7 days, since some machines fail at each attempt. A newer version is offered as any update.
 4. **The SDK.** `dotnet tool update` needs the SDK of the package's `requires-dotnet`. On Windows the launcher offers to install it (Microsoft's installer, machine-wide). Elsewhere it shows where to download it. Without it, the launcher stays on its version.
-5. **The restart.** A box says that the launcher closes for the update: the update runs without a window, and without a word it would look like a crash. Then the launcher starts the update script and exits.
+5. **The download.** `ToolUpdateDownload` downloads the pointer package and the package of the RID of the process, as the source the launcher found the update on has them, into `update/packages`. Meanwhile the main window shows how far it is and takes no input, since the launcher closes right after. When anything fails, or nothing arrives for 60 seconds, the script downloads the packages itself, as before. The next start deletes the folder.
+6. **The restart.** A box says that the launcher closes for the update: the update runs without a window, and without a word it would look like a crash. Then the launcher starts the update script and exits.
 
 An exception of the update check shows the error with the log, then closes the launcher, except without network (`HttpRequestException`): the launcher then goes on offline (`MainViewModel.FetchOnlineData`).
 
@@ -93,7 +95,7 @@ The script:
 
 1. Writes `started`, with its process ID on Linux and macOS; on Windows the launcher writes the ID of `cmd.exe` there. The launcher exits only once that file is there (up to 20 seconds): a policy that blocks scripts (AppLocker, a disabled `cmd.exe`) would otherwise close the launcher at every start, with no result to report. When the file doesn't come in time, the launcher says that the update could not start and goes on. A script that starts late must then not update: on Windows the launcher ends `cmd.exe`; on Linux and macOS, `sh -c` and `open` have already returned, so the launcher writes `cancelled`, and the script stops there.
 2. Waits for the launcher's process to end, up to 15 minutes. After that it writes the result `timeout`, deletes `started` and stops. It also stops, without a result, once `cancelled` is there.
-3. Runs `dotnet tool update` for the global tool, or with the `--tool-path` of the install, as the bootstrapper does (`DotNetTool`): from a folder whose `global.json` takes the newest SDK that is not a preview, with nuget.org alone, then once more with the user's NuGet config when that failed. The output goes to `update.log`.
+3. Runs `dotnet tool update` for the global tool, or with the `--tool-path` of the install, as the bootstrapper does (`DotNetTool`): from a folder whose `global.json` takes the newest SDK that is not a preview. It tries the downloaded packages first, with a NuGet config of their folder alone, then nuget.org alone, then the user's NuGet config, until one succeeds. The output goes to `update.log`. `dotnet tool` doesn't check the signature of a package from a folder: the downloaded packages are as trusted as the feed the launcher took them from.
 4. On Linux, after a failure, links the command to the old version again: the SDK puts it back as an apphost of a DLL that a tool of one RID doesn't have.
 5. Writes the exit code to `result`, deletes `started`, then starts the launcher again through its command, with the same arguments. On macOS it opens the launcher's bundle when there is one, so that the launcher runs in it. The command starts the version that is installed then: the new one, or the old one after a failure, which reports it.
 
@@ -128,13 +130,13 @@ The rules only apply to the candidates the pre-release filter kept: a pre-releas
 
 ### The migration to the tool
 
-The migration package, `Stride.Launcher` 6.0.99, is the last package of this kind (see [packaging.md](packaging.md#the-migration-package)). Its `tools/Stride.Launcher.exe` is the bootstrapper, and its rules are `update: checkpoint setup=<StrideSetup-6.0.9.exe>`.
+The migration package, `Stride.Launcher` 6.0.99, is the last package of this kind. Its `tools/Stride.Launcher.exe` is the `win-x64` bootstrapper (the 6.x launchers are x64 only), and its rules are `update: checkpoint setup=<StrideSetup-6.0.9.exe>`, with a `force-reinstall:` line that names the same setup.
 
 - **6.x launchers** take it before any newer package (`checkpoint`), and swap their exe for it as for any update. The bootstrapper starts at the same path, with `/UpdateTargets`, which it ignores. It deletes the `.old` files of the swap, installs the .NET SDK when needed and the tool, then starts the tool. The tool then runs the setup it carries: per-user silently, per-machine after a question and UAC. That run replaces the 6.x entry in Add/Remove Programs and removes the write access that 6.x gives every user on its folder. A user who says no is asked again only for a newer setup.
 - **5.x launchers** take `6.0.1-req` first, then the migration package as 6.x launchers.
 - **4.x launchers** install `StrideSetup-6.0.9.exe` (`force-reinstall:`), whose launcher then takes the migration package. No reinstall path can run an MSI: they all save the download as an `.exe`.
 
-`release-launcher.yml` pushes it once, with `migration-package`, after nuget.org lists the tool: the bootstrapper installs the tool's latest version. See [packaging.md](packaging.md#building).
+It was published once, on 2026-12-06, after the tool 7.0.0 was on nuget.org, since its bootstrapper installs the tool's latest version. Its sources (`Stride.Launcher.nuspec`, the `PackageLauncher` target and the `migration-package` option of `release-launcher.yml`) then left the repository: a fix of that bootstrapper would take them back from the history.
 
 ### Launchers before 6.0.1
 
@@ -151,4 +153,4 @@ The choice of an update is unit-tested in `SelfUpdaterTests`, the failed-update 
 2. Install the older one with `dotnet tool install Stride.Launcher --tool-path <folder> --add-source <feed> --version <older>`, under a user (or `HOME`) whose NuGet config has the feed, with "Receive launcher pre-releases" on.
 3. Start `<folder>/stride-launcher`: it updates to the newer one and comes back. Without one of the newer version's RID packages in the feed, the update fails, and the old version reports it.
 
-For the migration, put the migration package (`PackageLauncher`) and the tool packages in the feed, and start a 6.x launcher. For a 6.x reinstall, pack with `UpdateRules=reinstall-below=<version> setup=<url>` and host the setup on a local HTTP server.
+For the migration, start a 6.x launcher with nuget.org in its sources: it takes the migration package.
