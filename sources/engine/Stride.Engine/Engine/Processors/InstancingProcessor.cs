@@ -123,6 +123,7 @@ namespace Stride.Engine.Processors
                     renderInstancing.BuffersManagedByUser = false;
                     renderInstancing.WorldMatrices = instancingUserArray.WorldMatrices;
                     renderInstancing.WorldInverseMatrices = instancingUserArray.WorldInverseMatrices;
+                    renderInstancing.Version = instancingUserArray.Version;
 
                     if (renderInstancing.InstanceWorldBuffer == null || renderInstancing.InstanceWorldBuffer.ElementCount < instanceCount)
                     {
@@ -131,6 +132,7 @@ namespace Stride.Engine.Processors
 
                         renderInstancing.InstanceWorldBuffer = CreateMatrixBuffer(context.GraphicsDevice, instanceCount);
                         renderInstancing.InstanceWorldInverseBuffer = CreateMatrixBuffer(context.GraphicsDevice, instanceCount);
+                        renderInstancing.UploadedVersion = -1;
                     }
 
                 }
