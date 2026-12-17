@@ -379,23 +379,18 @@ namespace Stride.Graphics
                 sType = VkStructureType.MemoryAllocateInfo,
                 pNext = &exportInfo,
                 allocationSize = memoryRequirements.size,
+                memoryTypeIndex = GraphicsDevice.FindMemoryTypeIndex(memoryRequirements.memoryTypeBits, memoryProperties),
             };
-
-            GraphicsDevice.NativeInstanceApi.vkGetPhysicalDeviceMemoryProperties(GraphicsDevice.NativePhysicalDevice, out var physicalDeviceMemoryProperties);
-            var typeBits = memoryRequirements.memoryTypeBits;
-            for (uint i = 0; i < physicalDeviceMemoryProperties.memoryTypeCount; i++, typeBits >>= 1)
-            {
-                var memoryType = *(&physicalDeviceMemoryProperties.memoryTypes[0] + i);
-                if ((typeBits & 1) == 1 && (memoryType.propertyFlags & memoryProperties) == memoryProperties)
-                {
-                    allocateInfo.memoryTypeIndex = i;
-                    break;
-                }
-            }
 
             GraphicsDevice.CheckResult(GraphicsDevice.NativeDeviceApi.vkAllocateMemory(&allocateInfo, null, out NativeMemory));
             ExportableMemorySize = memoryRequirements.size;
         }
+
+        /// <summary>
+        ///   Gets the alignment of the buffer offset of a buffer-to-image copy: the least common multiple of the block size and 4.
+        /// </summary>
+        internal static int GetCopyOffsetAlignment(int blockSize)
+            => blockSize % 4 == 0 ? blockSize : blockSize % 2 == 0 ? blockSize * 2 : blockSize * 4;
 
         private unsafe void InitializeData(DataBox[] dataBoxes)
         {
@@ -407,14 +402,12 @@ namespace Stride.Graphics
             GraphicsDevice.UploadBufferLease uploadLease = null;
             if (dataBoxes != null && dataBoxes.Length > 0)
             {
-                // Buffer-to-image copies need to be aligned to the pixel size and 4 (always a power of 2)
-                var blockSize = Format.BlockSize;
-                var alignmentMask = (blockSize < 4 ? 4 : blockSize) - 1;
+                var offsetAlignment = GetCopyOffsetAlignment(Format.BlockSize);
 
                 // SlicePitch in a DataBox is the size of one depth slice; for 3D textures the
                 // full subresource size is SlicePitch * Depth. Account for that or the upload
                 // buffer is undersized and slices 1..Depth-1 read stale ring-buffer bytes.
-                int totalSize = dataBoxes.Length * alignmentMask;
+                int totalSize = dataBoxes.Length * (offsetAlignment - 1);
                 for (int i = 0; i < dataBoxes.Length; i++)
                 {
                     var mipSlice = i % MipLevelCount;
@@ -452,9 +445,9 @@ namespace Stride.Graphics
                     // Full subresource = one slice (slicePitch) * Depth; for 2D Depth==1.
                     var subresourceSize = slicePitch * mipMapDescription.Depth;
 
-                    var alignment = ((uploadOffset + alignmentMask) & ~alignmentMask) - uploadOffset;
-                    uploadMemory += alignment;
-                    uploadOffset += alignment;
+                    var padding = (offsetAlignment - uploadOffset % offsetAlignment) % offsetAlignment;
+                    uploadMemory += padding;
+                    uploadOffset += padding;
 
                     MemoryUtilities.CopyWithAlignmentFallback((void*) uploadMemory, (void*) (dataBoxes[i].DataPointer), (uint) subresourceSize);
 

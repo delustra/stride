@@ -29,6 +29,7 @@ Upstream in `crafter`: `master` at [269a8a475](https://github.com/stride3d/strid
 | Game Studio on Windows on Arm | `feat/gamestudio-win-arm64` | fork-only | The WPF Game Studio package also holds a win-arm64 apphost, so Game Studio runs as an arm64 process |
 | A model drawn elsewhere | `feat/model-drawn-elsewhere` | not proposed yet | `ModelComponent.DrawsItself`: a component with it false keeps its skeleton, bounds and animations and leaves its meshes to another renderer, which the game's instancing batches use |
 | Sleep changes reported | `feat/bepu-sleep-events` | not proposed yet | `BepuSimulation.SleepChanged`: the bodies that woke and fell asleep in each tick; the per-tick loops (interpolation, previous velocities) walk only the awake bodies, so a sleeping body costs nothing in a tick; the game's asleep level of the world uses it |
+| Updates paused in place | `feat/pause-updates` | not proposed yet | `ScriptSystem.Pause`/`Resume` and `ISimulationUpdate.SimUpdateProcessor.Pause`/`Resume`: a sync script or a simulation update stays in the scene and leaves the loops of the frame and of the physics step; the game pauses the logic of what sleeps far from every player |
 | Pack (Crafter) | `crafter` only | fork-only | `pack-crafter.yml` builds the NuGet packages of a ref; `publish-crafter-feed.yml` puts the builds of `crafter` on the feed |
 
 To update `crafter`, merge upstream `master` into it, and merge again each branch that moved. When a change lands
