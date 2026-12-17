@@ -31,6 +31,7 @@ Upstream in `crafter`: `master` at [269a8a475](https://github.com/stride3d/strid
 | Sleep changes reported | `feat/bepu-sleep-events` | not proposed yet | `BepuSimulation.SleepChanged`: the bodies that woke and fell asleep in each tick; the per-tick loops (interpolation, previous velocities) walk only the awake bodies, so a sleeping body costs nothing in a tick; the game's asleep level of the world uses it |
 | Updates paused in place | `feat/pause-updates` | not proposed yet | `ScriptSystem.Pause`/`Resume` and `ISimulationUpdate.SimUpdateProcessor.Pause`/`Resume`: a sync script or a simulation update stays in the scene and leaves the loops of the frame and of the physics step; the game pauses the logic of what sleeps far from every player |
 | Instances uploaded on change | `feat/instancing-upload-on-change` | not proposed yet | `InstancingUserArray.Version` and `MarkChanged`: the render feature uploads the matrices of an instancing array only in a frame after they changed |
+| Moved transforms reported | `feat/transforms-moved` | not proposed yet | `TransformProcessor.Moved`: the transforms whose world matrix changed in an update, compared only while something listens; the game's batches and replication look at what moved instead of every transform |
 | Pack (Crafter) | `crafter` only | fork-only | `pack-crafter.yml` builds the NuGet packages of a ref; `publish-crafter-feed.yml` puts the builds of `crafter` on the feed |
 
 To update `crafter`, merge upstream `master` into it, and merge again each branch that moved. When a change lands

@@ -50,6 +50,11 @@ namespace Stride.Engine
         public Matrix WorldMatrix = Matrix.Identity;
 
         /// <summary>
+        /// The world matrix that the <see cref="Processors.TransformProcessor"/> last reported, to tell whether it moved since.
+        /// </summary>
+        internal Matrix ReportedWorldMatrix;
+
+        /// <summary>
         /// The local matrix.
         /// Its value is automatically recomputed at each frame from the position, rotation and scale.
         /// One can use <see cref="UpdateLocalMatrix"/> to force the update to happen before next frame.
