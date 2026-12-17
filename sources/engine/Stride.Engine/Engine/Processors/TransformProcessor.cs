@@ -1,9 +1,11 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net) and Silicon Studio Corp. (https://www.siliconstudio.co.jp)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Stride.Core.Collections;
+using Stride.Core.Mathematics;
 using Stride.Core.Threading;
 using Stride.Rendering;
 
@@ -25,6 +27,19 @@ namespace Stride.Engine.Processors
         /// <remarks>This field is instantiated here to avoid reallocation at each frames</remarks>
         private readonly FastCollection<TransformComponent> notSpecialRootComponents = new FastCollection<TransformComponent>();
         private readonly FastCollection<TransformComponent> modelNodeLinkComponents = new FastCollection<TransformComponent>();
+
+        private readonly List<TransformComponent> moved = new();
+
+        /// <summary>
+        /// Raised at the end of each update of the world matrices with the transforms whose <see cref="TransformComponent.WorldMatrix"/> changed since the last update.
+        /// </summary>
+        /// <remarks>
+        /// A transform that entered the scene counts as moved in its first update.
+        /// A transform can be listed twice when a model node link updates it again.
+        /// The list is valid only during the call.
+        /// The processor compares the world matrices only while something listens, so a game that does not listen pays nothing.
+        /// </remarks>
+        public event Action<IReadOnlyList<TransformComponent>> Moved;
 
         private ModelNodeLinkProcessor modelNodeLinkProcessor;
         private ModelNodeLinkProcessor ModelNodeLinkProcessor
@@ -93,6 +108,12 @@ namespace Stride.Engine.Processors
 
         internal unsafe void UpdateTransformations(FastCollection<TransformComponent> transformationComponents)
         {
+            if (Moved is not null)
+            {
+                UpdateReportingMoves(transformationComponents);
+                return;
+            }
+
             Dispatcher.ForBatched(transformationComponents.Count, transformationComponents, &UpdateTransformationsRecursive);
 
             // Re-update model node links to avoid one frame delay compared reference model (ideally entity should be sorted to avoid this in future).
@@ -106,6 +127,62 @@ namespace Stride.Engine.Processors
                 Dispatcher.ForBatched(modelNodeLinkComponents.Count, modelNodeLinkComponents, &UpdateTransformationsRecursive);
             }
         }
+
+        private void UpdateReportingMoves(FastCollection<TransformComponent> transformationComponents)
+        {
+            Dispatcher.ForBatched(transformationComponents.Count, new ReportingJob { Processor = this, Transforms = transformationComponents });
+
+            if (ModelNodeLinkProcessor != null)
+            {
+                modelNodeLinkComponents.Clear();
+                foreach (var modelNodeLink in ModelNodeLinkProcessor.ModelNodeLinkComponents)
+                {
+                    modelNodeLinkComponents.Add(modelNodeLink.Entity.Transform);
+                }
+                Dispatcher.ForBatched(modelNodeLinkComponents.Count, new ReportingJob { Processor = this, Transforms = modelNodeLinkComponents });
+            }
+        }
+
+        private readonly struct ReportingJob : Dispatcher.IBatchJob
+        {
+            public required TransformProcessor Processor { get; init; }
+            public required FastCollection<TransformComponent> Transforms { get; init; }
+
+            public void Process(int start, int endExclusive)
+            {
+                var found = foundOnThisThread ??= new List<TransformComponent>();
+                UpdateReportingRecursive(Transforms, start, endExclusive, found);
+                if (found.Count == 0)
+                    return;
+
+                lock (Processor.moved)
+                    Processor.moved.AddRange(found);
+                found.Clear();
+            }
+        }
+
+        /// <summary> The moved transforms one batch found, kept per thread so a frame allocates nothing. </summary>
+        [ThreadStatic] private static List<TransformComponent> foundOnThisThread;
+
+        private static void UpdateReportingRecursive(FastCollection<TransformComponent> transforms, int from, int toExclusive, List<TransformComponent> found)
+        {
+            for (int i = from; i < toExclusive; i++)
+            {
+                var transform = transforms[i];
+                transform.UpdateLocalMatrix();
+                transform.UpdateWorldMatrixInternal(false);
+                if (SameBits(transform.WorldMatrix, transform.ReportedWorldMatrix) == false)
+                {
+                    transform.ReportedWorldMatrix = transform.WorldMatrix;
+                    found.Add(transform);
+                }
+                UpdateReportingRecursive(transform.Children, 0, transform.Children.Count, found);
+            }
+        }
+
+        /// <summary> Whether two matrices are equal bit for bit, so the smallest move counts. </summary>
+        private static bool SameBits(in Matrix a, in Matrix b)
+            => System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix>(in a)).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix>(in b)));
 
         private static void UpdateTransformationsRecursive(FastCollection<TransformComponent> transforms, int from, int toExclusive)
         {
@@ -138,6 +215,18 @@ namespace Stride.Engine.Processors
 
             // Special roots are already filtered out
             UpdateTransformations(notSpecialRootComponents);
+
+            if (Moved is { } listeners)
+            {
+                try
+                {
+                    listeners(moved);
+                }
+                finally
+                {
+                    moved.Clear();
+                }
+            }
         }
 
         private static void UpdateTransformationsRecursive(Scene scene)
