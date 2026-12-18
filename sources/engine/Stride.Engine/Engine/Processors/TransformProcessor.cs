@@ -75,6 +75,9 @@ namespace Stride.Engine.Processors
         /// <inheritdoc/>
         protected override void OnEntityComponentAdding(Entity entity, TransformComponent component, TransformComponent data)
         {
+            // A transform that comes back where it stood counts as moved too
+            component.ReportedWorldMatrix = default;
+
             if (component.Parent == null)
             {
                 TransformationRoots.Add(component);

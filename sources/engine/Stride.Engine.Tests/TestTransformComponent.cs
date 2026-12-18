@@ -8,6 +8,7 @@ using Xunit;
 using Stride.Core;
 using Stride.Core.Mathematics;
 using Stride.Engine.Design;
+using Stride.Engine.Processors;
 using Stride.Rendering;
 
 namespace Stride.Engine.Tests
@@ -98,6 +99,29 @@ namespace Stride.Engine.Tests
             child.GetWorldTransformation(out var position, out var rotation, out _);
             Assert.Equal(targetPosition, position);
             Assert.Equal(targetRotation, rotation);
+        }
+
+        [Fact]
+        public void TransformThatComesBackToTheSceneCountsAsMoved()
+        {
+            var entityManager = new CustomEntityManager(new ServiceRegistry());
+            var entity = new Entity();
+            entityManager.Add(entity);
+
+            var processor = entityManager.GetProcessor<TransformProcessor>();
+            var moved = new List<TransformComponent>();
+            processor.Moved += transforms => moved.AddRange(transforms);
+            processor.Draw(null);
+            Assert.Equal([entity.Transform], moved);
+
+            moved.Clear();
+            processor.Draw(null);
+            Assert.Empty(moved);
+
+            entityManager.Remove(entity);
+            entityManager.Add(entity);
+            processor.Draw(null);
+            Assert.Equal([entity.Transform], moved);
         }
     }
 }
