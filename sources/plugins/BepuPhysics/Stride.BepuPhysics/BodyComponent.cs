@@ -37,13 +37,13 @@ public class BodyComponent : CollidableComponent
     [DataMemberIgnore]
     internal NRigidPose PreviousPose, CurrentPose;
 
-    /// <summary> Whether the body was asleep at the end of the last tick, see <see cref="BepuSimulation.SleepChanged"/>. </summary>
+    /// <summary> Index in the simulation's list of awake bodies, negative when the body was asleep at the end of the last tick </summary>
     [DataMemberIgnore]
-    internal bool Asleep;
+    internal int AwakeIndex = -1;
 
-    /// <summary> The last tick at whose end the body was awake, see <see cref="BepuSimulation.SleepChanged"/>. </summary>
+    /// <summary> Whether the interpolation already wrote the pose this body fell asleep at to its transform </summary>
     [DataMemberIgnore]
-    internal int AwakeAtTick;
+    internal bool RestPoseWritten;
 
     /// <summary>
     /// Constraints that currently references this body, may not be attached if they are not in a valid state
@@ -576,7 +576,7 @@ public class BodyComponent : CollidableComponent
             Simulation.Bodies[bHandle.Value] = this;
 
             Simulation.CollidableMaterials.Allocate(bHandle) = new();
-            Simulation.TrackAttached(this);
+            Simulation.TrackAwake(this);
         }
 
         if (InterpolationMode != InterpolationMode.None)
@@ -609,6 +609,7 @@ public class BodyComponent : CollidableComponent
 
         Simulation.Simulation.Bodies.Remove(BodyReference.Value.Handle);
         Simulation.Bodies[BodyReference.Value.Handle.Value] = null;
+        Simulation.UntrackAwake(this);
         if (InterpolationMode != InterpolationMode.None)
             Simulation.UnregisterInterpolated(this);
 
