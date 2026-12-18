@@ -20,7 +20,7 @@
 The engine of CrafterDudes: upstream `master` with the changes below, each merged from a branch of its own.
 `master` mirrors stride3d/stride.
 
-Upstream in `crafter`: `master` at [269a8a475](https://github.com/stride3d/stride/commit/269a8a475) (2026-12-16), version 4.5.12.
+Upstream in `crafter`: `master` at [90918b712](https://github.com/stride3d/stride/commit/90918b712) (2026-12-18), version 4.5.12.
 
 | Change | Branch | Upstream | What it does |
 | --- | --- | --- | --- |
