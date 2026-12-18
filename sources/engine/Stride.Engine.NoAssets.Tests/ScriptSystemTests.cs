@@ -126,6 +126,22 @@ namespace Stride.Engine.Tests
             }
         }
 
+        [Fact]
+        public void ScriptResumedAndRemovedInTheSameFrameIsNotUpdated()
+        {
+            using var game = new Game();
+            var script = new CountingScript();
+            game.Script.Add(script);
+            game.Script.Update(new GameTime());
+            game.Script.Pause(script);
+
+            game.Script.Resume(script);
+            game.Script.Remove(script);
+            game.Script.Update(new GameTime());
+
+            Assert.Equal(1, script.UpdateCount);
+        }
+
         private static void SetPropagateExceptions(Scheduler scheduler, bool value)
         {
             // The live debugger sets this internal policy; do not expose a new public API for tests.
@@ -179,6 +195,13 @@ namespace Stride.Engine.Tests
                 CancelCount++;
                 throw new InvalidOperationException("Sync Cancel failed");
             }
+        }
+
+        private sealed class CountingScript : SyncScript
+        {
+            public int UpdateCount;
+
+            public override void Update() => UpdateCount++;
         }
 
         private sealed class ThrowingUpdateScript : SyncScript
