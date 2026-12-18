@@ -294,10 +294,11 @@ namespace Stride.Engine.Processors
 
         private bool TryUnscheduleSyncScript(SyncScript syncScript)
         {
+            // A resumed script waits there while it is not scheduled yet
+            scriptsToReschedule.Remove(syncScript);
             if (syncScript.ScriptSystem == null)
                 return false;
 
-            scriptsToReschedule.Remove(syncScript);
             syncScript.ScriptSystem = null;
             var (schedulerEntry, collection) = syncScriptByPriority[syncScript.ScheduledPriorityForUpdate];
             collection.Remove(syncScript);
