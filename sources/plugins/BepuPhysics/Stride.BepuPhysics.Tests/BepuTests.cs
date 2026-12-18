@@ -378,6 +378,63 @@ namespace Stride.BepuPhysics.Tests
                 Assert.DoesNotContain(dropped, fellAsleep);
                 Assert.DoesNotContain(dropped, woke);
 
+                // A body that moves to another simulation raises nothing in either
+                resting.Awake = true;
+                await simulation.AfterUpdate();
+                await game.Script.NextFrame(); // Outside of the tick, as it enumerates the simulations
+                var otherSimulation = new BepuSimulation();
+                var simulations = resting.Processor!.BepuConfiguration.BepuSimulations;
+                simulations.Add(otherSimulation);
+                otherSimulation.SleepChanged += (_, _, _) => raised++;
+                before = raised;
+                resting.SimulationSelector = new IndexBasedSimulationSelector { Index = simulations.Count - 1 };
+                for (var frame = 0; frame < 5; frame++)
+                    await game.Script.NextFrame();
+                Assert.Same(otherSimulation, resting.Simulation);
+                Assert.Equal(before, raised);
+
+                game.Exit();
+            });
+            RunGameTest(game);
+        }
+
+        [Fact]
+        public static void InterpolatedBodyAsleepTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var parent = new BodyComponent { Collider = new CompoundCollider { Colliders = { new BoxCollider() } }, InterpolationMode = InterpolationMode.Interpolated };
+                var child = new BodyComponent { Collider = new CompoundCollider { Colliders = { new BoxCollider() } }, InterpolationMode = InterpolationMode.Interpolated };
+                var parentEntity = new Entity { parent };
+                var childEntity = new Entity { child };
+                childEntity.Transform.Position.Y = 5f;
+                parentEntity.AddChild(childEntity);
+                game.SceneSystem.SceneInstance.RootScene.Entities.Add(parentEntity);
+
+                var simulation = parent.Simulation!;
+                simulation.PoseGravity = Vector3.Zero;
+                simulation.TimeScale = 2f; // Two ticks per frame
+                parent.LinearVelocity = new Vector3(6f, 0f, 0f);
+
+                // The child sleeps in place while its parent moves
+                child.Awake = false;
+                for (var frame = 0; frame < 10; frame++)
+                    await game.Script.NextFrame();
+                Assert.False(child.Awake);
+                Assert.True(parent.Position.X > 1f);
+                childEntity.Transform.UpdateWorldMatrix();
+                Assert.InRange(childEntity.Transform.WorldMatrix.TranslationVector.X, -0.25f, 0.25f); // The parent's matrix is a frame late
+
+                // The parent falls asleep in the first of the two ticks of a frame
+                parent.Awake = false;
+                for (var frame = 0; frame < 3; frame++)
+                    await game.Script.NextFrame();
+                Assert.False(parent.Awake);
+                Assert.Equal(parent.Position.X, parentEntity.Transform.Position.X, 3);
+
                 game.Exit();
             });
             RunGameTest(game);

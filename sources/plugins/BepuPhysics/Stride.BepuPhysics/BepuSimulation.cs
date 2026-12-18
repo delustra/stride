@@ -43,14 +43,10 @@ public sealed class BepuSimulation : IDisposable
 
     private TimeSpan _fixedTimeStep = TimeSpan.FromTicks(TimeSpan.TicksPerSecond / 60);
     private readonly Dictionary<Type, Elider> _simulationUpdateComponents = new();
-    /// <summary> The interpolated bodies whose transforms the frames write: those awake at the end of the last tick, and those that fell asleep in it, for their final pose. </summary>
     private readonly List<BodyComponent> _interpolatedBodies = new();
-    /// <summary> The bodies awake at the end of the last tick, and those attached since. </summary>
-    private List<BodyComponent> _awakeBodies = new();
-    private List<BodyComponent> _nextAwakeBodies = new();
+    private readonly List<BodyComponent> _awakeBodies = new(); // Awake at the end of the last tick, or attached since
     private readonly List<BodyComponent> _woke = new();
     private readonly List<BodyComponent> _fellAsleep = new();
-    private int _tickIndex;
     private DispatcherWrapper _threadDispatcher;
     private TimeSpan _remainingUpdateTime;
     private TimeSpan _softStartRemainingDuration;
@@ -217,6 +213,7 @@ public sealed class BepuSimulation : IDisposable
     /// <remarks>
     /// A body is compared at the end of a tick with what it was at the end of the tick before, whatever changed it in between: a contact, a constraint, <see cref="BodyComponent.Awake"/> or the solver's own sleep.
     /// A body that is attached is awake and raises nothing, and a body that is detached raises nothing either.
+    /// Changes that attach a body again, like a change to its collider, wake it without raising this event.
     /// The lists are valid only during the call.
     /// </remarks>
     public event SleepChangedHandler? SleepChanged;
@@ -828,7 +825,7 @@ public sealed class BepuSimulation : IDisposable
 
             Elider.SimulationUpdate(_simulationUpdateComponents, this, simTimeStepInSec);
 
-            // A body that sleeps keeps its velocity, and its previous velocity was made equal to it when it fell asleep.
+            // Sleeping bodies are skipped, TrackSleep sets their previous velocities when they fall asleep
             Dispatcher.ForBatched(Simulation.Bodies.ActiveSet.Count, new UpdatePreviousVelocities { Simulation = this });
 
             Simulation.Timestep(simTimeStepInSec, _threadDispatcher); //perform physic simulation using SimulationFixedStep
@@ -855,17 +852,10 @@ public sealed class BepuSimulation : IDisposable
     /// <summary>
     /// Finds the bodies that woke and those that fell asleep in the tick that just ended, moves the interpolation poses of the awake ones and raises <see cref="SleepChanged"/>.
     /// </summary>
-    /// <remarks>
-    /// It walks the active set and the bodies awake at the end of the last tick, so a body that sleeps costs nothing here.
-    /// A body that fell asleep keeps one last frame of interpolation, to its pose at rest, and its previous velocity is made equal to its velocity.
-    /// </remarks>
     private void TrackSleep()
     {
-        _tickIndex++;
         _woke.Clear();
         _fellAsleep.Clear();
-        _nextAwakeBodies.Clear();
-        _interpolatedBodies.Clear();
 
         ref var active = ref Simulation.Bodies.ActiveSet;
         for (int i = 0; i < active.Count; i++)
@@ -873,50 +863,53 @@ public sealed class BepuSimulation : IDisposable
             if (Bodies[active.IndexToHandle[i].Value] is not { } body)
                 continue;
 
-            if (body.Asleep)
+            if (body.AwakeIndex < 0)
             {
-                body.Asleep = false;
+                TrackAwake(body);
                 _woke.Add(body);
             }
 
-            body.AwakeAtTick = _tickIndex;
-            _nextAwakeBodies.Add(body);
             if (body.InterpolationMode != InterpolationMode.None)
             {
                 body.PreviousPose = body.CurrentPose;
                 body.CurrentPose = body.BodyReference!.Value.Pose;
-                _interpolatedBodies.Add(body);
             }
         }
 
-        foreach (var body in _awakeBodies)
+        for (int i = _awakeBodies.Count - 1; i >= 0; i--) // In reverse as bodies are swapped out of the list
         {
-            // A body met twice here (detached and attached again within the tick) is asleep after the first meeting.
-            if (body.AwakeAtTick == _tickIndex || body.Asleep || body.BodyReference is not { } bodyRef)
+            var body = _awakeBodies[i];
+            if (body.Awake)
                 continue;
 
-            body.Asleep = true;
+            UntrackAwake(body);
             _fellAsleep.Add(body);
             body.PreviousLinearVelocity = body.LinearVelocity;
             body.PreviousAngularVelocity = body.AngularVelocity;
-            if (body.InterpolationMode != InterpolationMode.None)
-            {
-                body.PreviousPose = body.CurrentPose = bodyRef.Pose;
-                _interpolatedBodies.Add(body);
-            }
+            body.PreviousPose = body.CurrentPose = body.BodyReference!.Value.Pose;
         }
-
-        (_awakeBodies, _nextAwakeBodies) = (_nextAwakeBodies, _awakeBodies);
 
         if (_woke.Count > 0 || _fellAsleep.Count > 0)
             SleepChanged?.Invoke(this, _woke, _fellAsleep);
     }
 
-    /// <summary> Counts a body that was just added to the simulation, and so is awake, among the awake bodies. </summary>
-    internal void TrackAttached(BodyComponent body)
+    internal void TrackAwake(BodyComponent body)
     {
-        body.Asleep = false;
+        body.AwakeIndex = _awakeBodies.Count;
+        body.RestPoseWritten = false;
         _awakeBodies.Add(body);
+    }
+
+    internal void UntrackAwake(BodyComponent body)
+    {
+        if (body.AwakeIndex < 0)
+            return;
+
+        var last = _awakeBodies[^1];
+        _awakeBodies[body.AwakeIndex] = last;
+        last.AwakeIndex = body.AwakeIndex;
+        _awakeBodies.RemoveAt(_awakeBodies.Count - 1);
+        body.AwakeIndex = -1;
     }
 
     private void SyncActiveTransformsWithPhysics()
@@ -966,6 +959,7 @@ public sealed class BepuSimulation : IDisposable
         Debug.Assert(body.BodyReference.HasValue);
 
         body.PreviousPose = body.CurrentPose = body.BodyReference.Value.Pose;
+        body.RestPoseWritten = false;
     }
 
     internal void UnregisterInterpolated(BodyComponent body)
@@ -979,7 +973,12 @@ public sealed class BepuSimulation : IDisposable
         {
             for (int i = start; i < endExclusive; i++)
             {
-                InterpolateBody(bodies[i], interpolationFactor);
+                var body = bodies[i];
+                // A parent may move while the body sleeps, the transform has to follow to keep the body in place
+                if (body.RestPoseWritten && body.Entity.Transform.Parent is null)
+                    continue;
+
+                InterpolateBody(body, interpolationFactor);
             }
         }
 
@@ -1007,6 +1006,7 @@ public sealed class BepuSimulation : IDisposable
             var interpolatedRotation = System.Numerics.Quaternion.Slerp(body.PreviousPose.Orientation, body.CurrentPose.Orientation, interpolationFactor).ToStride();
 
             body.UpdateTransformationComponent(interpolatedPosition, interpolatedRotation);
+            body.RestPoseWritten = body.AwakeIndex < 0;
         }
     }
 
