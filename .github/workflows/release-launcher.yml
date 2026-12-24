@@ -26,6 +26,8 @@ concurrency:
   group: release-launcher-${{ github.ref }}
   cancel-in-progress: false
 
+# The notes of its GitHub release are a draft, read before approving Deploy, which publishes it.
+
 jobs:
   #
   # Validate inputs and permissions
@@ -186,11 +188,11 @@ jobs:
             -p:VersionSuffix=${{ inputs.version-suffix }} `
             "-p:StrideLauncherSetupDir=$PWD\bin\launcher-setup"
         env:
-          StrideSignTenantId: ${{ secrets.STRIDE_SIGN_TENANT_ID }}
-          StrideSignClientId: ${{ secrets.STRIDE_SIGN_CLIENT_ID }}
+          StrideSignTenantId: ${{ vars.STRIDE_SIGN_TENANT_ID }}
+          StrideSignClientId: ${{ vars.STRIDE_SIGN_CLIENT_ID }}
           StrideSignClientSecret: ${{ secrets.STRIDE_SIGN_CLIENT_SECRET }}
-          StrideSignKeyVaultCertificate: ${{ secrets.STRIDE_SIGN_KEYVAULT_CERTIFICATE }}
-          StrideSignKeyVaultName: ${{ secrets.STRIDE_SIGN_KEYVAULT_NAME }}
+          StrideSignKeyVaultCertificate: ${{ vars.STRIDE_SIGN_KEYVAULT_CERTIFICATE }}
+          StrideSignKeyVaultName: ${{ vars.STRIDE_SIGN_KEYVAULT_NAME }}
 
       # What this run built, with the update lines read back from the packages
       - name: Summary
@@ -253,10 +255,69 @@ jobs:
     with:
       candidate-artifact: stride-launcher-${{ needs.Package.outputs.tool-version }}
 
+  #
+  # The AI release notes of launcher/<version>, while the packages are tested. On a deploy run, they go to a draft release
+  # that the release manager reads and edits before approving Deploy, which publishes it. Without deploy, they are only in
+  # the job summary and an artifact. A failure only leaves the release with the git log notes of Deploy.
+  #
+  ReleaseNotes:
+    name: Release notes launcher/${{ needs.Package.outputs.tool-version }}
+    needs: Package
+    permissions:
+      contents: read       # passed down only as the model's read-only token; the draft uses the Stride Bot token
+      pull-requests: read  # lets the model trace commits to their PRs
+    uses: ./.github/workflows/release-notes-apply.yml
+    with:
+      tag: launcher/${{ needs.Package.outputs.tool-version }}
+      to: ${{ github.sha }}
+      tag-match: 'launcher/*'
+      product: the Stride Launcher
+      scope: ${{ needs.Package.outputs.notes-scope }}
+      draft: ${{ inputs.deploy && inputs.sign }}
+      release-title: Stride Launcher ${{ needs.Package.outputs.tool-version }}
+      prerelease: ${{ inputs.version-suffix != '' }}
+    secrets:
+      bot-private-key: ${{ secrets.STRIDE_BOT_PRIVATE_KEY }}
+      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY_RELEASE_NOTES }}
+
+  # The draft release notes, before the approval of Deploy.
+  Notes:
+    name: Draft release notes
+    needs: [Package, ReleaseNotes]
+    if: ${{ always() && needs.Package.result == 'success' && inputs.deploy && inputs.sign }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Release notes
+        env:
+          RELEASE_URL: ${{ needs.ReleaseNotes.outputs.release-url }}
+          RELEASE_STATE: ${{ needs.ReleaseNotes.outputs.release-state }}
+        run: |
+          {
+            echo "### Release notes"
+            echo
+            case "$RELEASE_STATE" in
+              created|draft|replaced)
+                if [ "$RELEASE_STATE" = replaced ]; then
+                  echo "> [!WARNING]"
+                  echo "> The draft release was of an older commit: it now has the notes of this run. The summary of the **Release notes** job has its old body, to carry edits over by hand."
+                  echo
+                fi
+                echo "**[Open the draft release]($RELEASE_URL)**: it has the release notes of the launcher. Read them, and to change them, click **Edit**, change the text, then **Save draft**. Don't click **Publish release**: Deploy publishes the draft as it is saved then, with a line that links to the Windows setup." ;;
+              published)
+                echo "The [release]($RELEASE_URL) is already published: Deploy keeps its notes." ;;
+              *)
+                echo "> [!WARNING]"
+                echo "> No draft release notes: see the **Release notes** job. Deploy then publishes the release with the git log of the launcher, which you can edit afterwards." ;;
+            esac
+            echo
+            echo "Deploy waits for a release manager's approval in the \`production\` environment: read the notes, then approve it."
+          } >> "$GITHUB_STEP_SUMMARY"
+
   Deploy:
     name: Deploy Launcher
-    if: ${{ inputs.deploy && inputs.sign }}
-    needs: [Package, UpdateTest]
+    # After the notes, so that their draft is the release it publishes; a failed notes job doesn't stop it.
+    if: ${{ !cancelled() && inputs.deploy && inputs.sign && needs.Package.result == 'success' && needs.UpdateTest.result == 'success' }}
+    needs: [Package, UpdateTest, ReleaseNotes]
     runs-on: ubuntu-latest
     environment: production  # requires manual approval in GitHub settings
     permissions:
@@ -266,6 +327,7 @@ jobs:
       TOOL_VERSION: ${{ needs.Package.outputs.tool-version }}
       SETUP_VERSION: ${{ needs.Package.outputs.setup-version }}
       NOTES_SCOPE: ${{ needs.Package.outputs.notes-scope }}
+      INSTALL_LINE: Install it with the [Windows setup](${{ github.server_url }}/${{ github.repository }}/releases/tag/launcher-setup/${{ needs.Package.outputs.setup-version }}), or with `dotnet tool install -g Stride.Launcher`.
     steps:
       # The Stride Release app's key is only in the production environment, and the app may pass the master ruleset.
       - name: Get the Stride Release token
@@ -283,6 +345,14 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
           token: ${{ steps.release.outputs.token }}  # push the launcher/<version> tag
+
+      # GitHub refuses this job's tag push when the workflows of the branch changed since the build: stop here, not halfway
+      - name: Check that Deploy can push its tags
+        shell: pwsh
+        run: |
+          $tags = @("launcher/$env:TOOL_VERSION")
+          if ('${{ needs.Package.outputs.setup-built }}' -eq 'true') { $tags += "launcher-setup/$env:SETUP_VERSION" }
+          ./.github/scripts/check-deploy-workflows.ps1 -Branch $env:GITHUB_REF_NAME -Tags $tags
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -315,17 +385,56 @@ jobs:
             echo ""
             echo "$NOTES"
             echo ""
-            echo "Install it with the [Windows setup](${{ github.server_url }}/${{ github.repository }}/releases/tag/launcher-setup/$SETUP_VERSION), or with \`dotnet tool install -g Stride.Launcher\`."
+            echo "$INSTALL_LINE"
             if [ -n "$PREV" ]; then
               echo ""
               echo "**Full launcher changelog**: ${{ github.server_url }}/${{ github.repository }}/compare/$PREV...$TAG"
             fi
           } > launcher-notes.md
 
+      # A short-lived key from nuget.org's trusted publishing policy for this workflow file, instead of a stored one
+      - name: NuGet login
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.STRIDE_NUGET_USER }}
+
+      # The RID packages first, then the pointer package that names them, once nuget.org serves them: no install finds the
+      # pointer package without what it points to.
+      - name: Push the RID packages to NuGet
+        shell: pwsh
+        run: |
+          $ridPackages = @(Get-ChildItem bin/launcher-tool -Filter "Stride.Launcher.*.nupkg" | Where-Object { $_.Name -ne "Stride.Launcher.$env:TOOL_VERSION.nupkg" })
+          foreach ($package in $ridPackages) {
+            echo "Pushing $($package.Name)..."
+            dotnet nuget push $package.FullName --api-key $env:STRIDE_NUGET_API_KEY --source "https://api.nuget.org/v3/index.json" --skip-duplicate
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          ./.github/scripts/wait-nuget-packages.ps1 $ridPackages.FullName
+        env:
+          STRIDE_NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+
+      # The key of the first login lasts an hour, which the wait above can take
+      - name: NuGet login for the pointer package
+        id: nuget-login-pointer
+        uses: NuGet/login@v1
+        with:
+          user: ${{ vars.STRIDE_NUGET_USER }}
+
+      # The release is published once `dotnet tool update` finds the pointer package
+      - name: Push the pointer package to NuGet
+        shell: pwsh
+        run: |
+          $pointer = Get-Item "bin/launcher-tool/Stride.Launcher.$env:TOOL_VERSION.nupkg"
+          echo "Pushing $($pointer.Name)..."
+          dotnet nuget push $pointer.FullName --api-key $env:STRIDE_NUGET_API_KEY --source "https://api.nuget.org/v3/index.json" --skip-duplicate
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          ./.github/scripts/wait-nuget-packages.ps1 $pointer.FullName
+        env:
+          STRIDE_NUGET_API_KEY: ${{ steps.nuget-login-pointer.outputs.NUGET_API_KEY }}
+
       # gh rather than a release action: stride3d/stride only allows selected third-party actions (as release-cli.yml).
-      # --latest=false: separate products, never the repo's "Latest" release (that's the engine). No --target: with one,
-      # GitHub refuses a token without the workflow permission when the workflow files differ between that commit and the
-      # default branch. The tag is pushed first instead.
+      # --latest=false: the "Latest" release of this repository is the engine's. The tag is pushed first, so no --target.
       - name: Create the GitHub release of the setups
         if: ${{ needs.Package.outputs.setup-built == 'true' }}
         env:
@@ -355,23 +464,40 @@ jobs:
             bin/launcher-setup/*.msi
 
       # A release of the tool makes the setups it carries a release too, when a pre-release published them. --latest=false
-      # as at their creation: GitHub may otherwise make a release that stops being a pre-release the repo's "Latest".
+      # as at their creation: GitHub may otherwise make a release that stops being a pre-release the repository's "Latest".
       - name: Mark the setups as released
         if: ${{ inputs.version-suffix == '' }}
         env:
           GH_TOKEN: ${{ steps.release.outputs.token }}
         run: gh release edit "launcher-setup/$SETUP_VERSION" --prerelease=false --latest=false
 
-      - name: Create the GitHub release
+      # The ReleaseNotes job made a draft release, which the release manager read and saved before approving: it gets
+      # the line of the setup, then is published as it is, on the tag pushed here. A release already published keeps its
+      # body. Without a release (the notes failed), it is created with the git log.
+      - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ steps.release.outputs.token }}
         run: |
           TAG="launcher/$TOOL_VERSION"
-          if gh release view "$TAG" > /dev/null 2>&1; then exit 0; fi
           if ! git rev-parse "$TAG" >/dev/null 2>&1; then
             git tag "$TAG" "$GITHUB_SHA"
             git push origin "$TAG"
           fi
+          if STATE=$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null); then
+            if [ "$STATE" = draft ]; then
+              gh release view "$TAG" --json body --jq .body > draft-body.md
+              if ! grep -qF "launcher-setup/$SETUP_VERSION" draft-body.md; then
+                printf '\n%s\n' "$INSTALL_LINE" >> draft-body.md
+                gh release edit "$TAG" --notes-file draft-body.md
+              fi
+              gh release edit "$TAG" --draft=false --latest=false --verify-tag
+              echo "::notice::Published the draft release $TAG, with the notes as saved."
+            else
+              echo "::notice::Release $TAG was already published: its notes are left as they are."
+            fi
+            exit 0
+          fi
+          echo "::warning::No draft release $TAG: it is created with the git log of the launcher. Edit its notes on the release page."
           gh release create "$TAG" \
             --verify-tag \
             --title "Stride Launcher $TOOL_VERSION" \
@@ -395,50 +521,7 @@ jobs:
             npx --yes @sentry/cli@2 releases finalize "$app@$VERSION"
           done
 
-      # A short-lived key from nuget.org's trusted publishing policy for this workflow file, instead of a stored one
-      - name: NuGet login
-        id: nuget-login
-        uses: NuGet/login@v1
-        with:
-          user: ${{ vars.STRIDE_NUGET_USER }}
-
-      # The RID packages first, then the pointer package that names them, once nuget.org serves them: no install finds the
-      # pointer package without what it points to.
-      - name: Push to NuGet
-        shell: pwsh
-        run: |
-          function Push([IO.FileInfo]$package) {
-            echo "Pushing $($package.Name)..."
-            dotnet nuget push $package.FullName --api-key $env:STRIDE_NUGET_API_KEY --source "https://api.nuget.org/v3/index.json" --skip-duplicate
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          }
-          function Wait-Listed([string]$id, [string]$version) {
-            $id = $id.ToLowerInvariant(); $version = $version.ToLowerInvariant()
-            $url = "https://api.nuget.org/v3-flatcontainer/$id/$version/$id.nuspec"
-            $watch = [Diagnostics.Stopwatch]::StartNew()
-            $report = 0
-            while ($true) {
-              try { Invoke-WebRequest $url -Method Head | Out-Null; echo "$id $version is on nuget.org after $([int]$watch.Elapsed.TotalSeconds) s"; return } catch { }
-              if ($watch.Elapsed.TotalMinutes -ge 60) { echo "::error::$id $version is still not on nuget.org after 60 minutes ($url)"; exit 1 }
-              if ($watch.Elapsed.TotalMinutes -ge $report) {
-                echo $(if ($report -eq 0) { "Waiting for $id $version to be served to dotnet tool install..." } else { "Still waiting for $id $version after $report min" })
-                $report += 5
-              }
-              Start-Sleep 30
-            }
-          }
-
-          $pointer = Get-Item "bin/launcher-tool/Stride.Launcher.$env:TOOL_VERSION.nupkg"
-          $ridPackages = @(Get-ChildItem bin/launcher-tool -Filter "Stride.Launcher.*.nupkg" | Where-Object { $_.Name -ne $pointer.Name })
-          foreach ($package in $ridPackages) { Push $package }
-          echo "The pointer package Stride.Launcher $env:TOOL_VERSION is pushed once nuget.org validates and serves the RID packages it names. This usually takes several minutes: checking every 30 s, up to 60 minutes per package."
-          foreach ($package in $ridPackages) { Wait-Listed ($package.Name -replace "\.$([regex]::Escape($env:TOOL_VERSION))\.nupkg$", '') $env:TOOL_VERSION }
-          Push $pointer
-        env:
-          STRIDE_NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
-
-      # Points the stride3d.net download links to the x64 and arm64 setups: committed to stride-website master, live once
-      # someone runs its deploy (stride-website-release-azure.yml, a manual dispatch on master)
+      # Points the stride3d.net download links to the x64 and arm64 setups: the push to stride-website master deploys the site
       - name: Update the website download
         if: ${{ inputs.version-suffix == '' }}
         env:
@@ -448,7 +531,7 @@ jobs:
           gh auth setup-git
           git clone --depth 1 https://github.com/stride3d/stride-website.git website
           cd website
-          URL="https://github.com/stride3d/stride/releases/download/launcher-setup/$SETUP_VERSION"
+          URL="https://github.com/$GITHUB_REPOSITORY/releases/download/launcher-setup/$SETUP_VERSION"
           # Setting a key the site doesn't have (renamed) would add one that nothing reads
           for KEY in stride-download-url stride-download-url-arm64; do
             if ! jq -e --arg key "$KEY" '.links | has($key)' _data/site.json > /dev/null; then
@@ -466,28 +549,6 @@ jobs:
           git config user.name "$BOT"
           git config user.email "$(gh api "users/$BOT" --jq .id)+$BOT@users.noreply.github.com"
           git commit -am "feat: The download links point to the Stride Launcher setup $SETUP_VERSION (GitHub release)" \
-            -m "https://github.com/stride3d/stride/releases/tag/launcher-setup/$SETUP_VERSION" \
+            -m "https://github.com/$GITHUB_REPOSITORY/releases/tag/launcher-setup/$SETUP_VERSION" \
             -m "Updated by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           git push
-
-  #
-  # AI release notes, off the Deploy critical path (see release-notes-apply.yml). Runs after
-  # the release exists; replaces the scoped git-log body with the AI release notes. The separate
-  # job fetches the tag gh release create pushed, so no local-tag mirror step is needed.
-  #
-  ReleaseNotes:
-    name: Release notes launcher/${{ needs.Package.outputs.tool-version }}
-    needs: [Package, Deploy]
-    permissions:
-      contents: read       # passed down only as the model's read-only token; apply uses the Stride Bot token
-      pull-requests: read  # lets the model trace commits to their PRs
-    uses: ./.github/workflows/release-notes-apply.yml
-    with:
-      tag: launcher/${{ needs.Package.outputs.tool-version }}
-      tag-match: 'launcher/*'
-      product: the Stride Launcher
-      scope: ${{ needs.Package.outputs.notes-scope }}
-      apply: true
-    secrets:
-      bot-private-key: ${{ secrets.STRIDE_BOT_PRIVATE_KEY }}
-      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY_RELEASE_NOTES }}

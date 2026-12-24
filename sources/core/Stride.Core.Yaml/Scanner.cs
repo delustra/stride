@@ -129,12 +129,13 @@ namespace Stride.Core.Yaml
                 SkipLine();
                 dest.AppendLine();
             }
-            else
+            else if (analyzer.IsBreak())
             {
                 char nextChar = analyzer.Peek(0); // LS|PS -> LS|PS
                 SkipLine();
                 dest.Append(nextChar);
             }
+            // At the end of the input there is no line break to read.
         }
 
         /// <summary>
@@ -1688,7 +1689,7 @@ namespace Stride.Core.Yaml
                                 throw new SyntaxErrorException(start, mark, "While parsing a quoted scalar, find invalid Unicode character escape code.");
                             }
 
-                            scanScalarValue.Append((char) character);
+                            scanScalarValue.Append(char.ConvertFromUtf32((int) character));
 
                             // Advance the pointer.
 

@@ -331,10 +331,11 @@ namespace Stride.Graphics
         {
             rendererName = Adapter.Description;
 
-            // Profiling is supported through PIX markers
-            IsProfilingSupported = true;
-
-            creationFlags = (CreateDeviceFlag) deviceCreationFlags;
+            // GpuMarkers is not a Direct3D 11 flag: CreateDevice would reject it
+            creationFlags = (CreateDeviceFlag) (deviceCreationFlags & ~DeviceCreationFlags.GpuMarkers);
+            // A WinUI 3 SwapChainPanel presents through DirectComposition, which needs a BGRA-capable device.
+            if (windowHandle is WindowHandle { Context: Stride.Games.AppContextType.WinUI3 })
+                creationFlags |= CreateDeviceFlag.BgraSupport;
 
             var d3d11 = D3D11.GetApi(window: null);
 
@@ -403,6 +404,8 @@ namespace Stride.Graphics
                 RequestedProfile = graphicsProfile;
                 break;
             }
+
+            IsProfilingSupported = IsDebugMode || deviceCreationFlags.HasFlag(DeviceCreationFlags.GpuMarkers);
 
             if (IsDebugMode)
             {
