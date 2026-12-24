@@ -20,7 +20,7 @@
 The engine of CrafterDudes: upstream `master` with the changes below, each merged from a branch of its own.
 `master` mirrors stride3d/stride.
 
-Upstream in `crafter`: `master` at [90918b712](https://github.com/stride3d/stride/commit/90918b712) (2026-12-18), version 4.5.12.
+Upstream in `crafter`: `master` at [ab43b334a](https://github.com/stride3d/stride/commit/ab43b334a) (2026-12-23), version 4.6.0.
 
 | Change | Branch | Upstream | What it does |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ upstream, its row goes.
 
 ## The crafter builds
 
-Each build is a Stride custom build with the tag `crafter`, `4.5.12-crafter.<run>`, on the NuGet feed
+Each build is a Stride custom build with the tag `crafter`, `4.6.0-crafter.<run>`, on the NuGet feed
 <https://nuget.delustra.com/index.json>. Pack (Crafter) is started by hand. To see the builds in the launcher and the CLI:
 
 ```
@@ -47,7 +47,7 @@ dotnet nuget add source https://nuget.delustra.com/index.json --name "Stride Cra
 stride sdk install --tag crafter
 ```
 
-The game takes the newest one, `4.5.*-crafter.*`.
+The game takes the newest one, `4.6.*-crafter.*`.
 
 # Welcome to the Stride Game Engine
 
@@ -99,7 +99,7 @@ Our [Roadmap](https://doc.stride3d.net/latest/en/contributors/roadmap.html) comm
 
 1. **Latest [Git](https://git-scm.com/downloads) with LFS** - the Windows installer includes LFS by default. For convenience, you can also use a UI client like [GitExtensions](https://gitextensions.github.io/).
 2. **[Visual Studio 2026](https://visualstudio.microsoft.com/downloads/)** (Community edition is free), with these two workloads:
-   - **.NET desktop development** (bundles the .NET 11 SDK)
+   - **.NET desktop development** (bundles the .NET 10 SDK)
    - **Desktop development with C++**
 
 > See [docs/build/README.md](docs/build/README.md) for a detailed list of prerequisites (specific MSVC toolset versions, optional iOS/Android/ARM64/VSIX components, command-line builds without Visual Studio, and troubleshooting).
