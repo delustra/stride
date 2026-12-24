@@ -28,6 +28,8 @@ namespace Stride.Engine.Processors
             public ModelComponent ModelComponent;
             public RenderModel RenderModel;
             public RenderInstancing RenderInstancing = new RenderInstancing();
+            // The instancing whose version RenderInstancing holds
+            internal IInstancing Instancing;
         }
 
         public InstancingProcessor()
@@ -103,14 +105,23 @@ namespace Stride.Engine.Processors
                 foreach (var (instancingComponent, instancingData) in CollectionsMarshal.AsSpan(Processor.instancingList)[start..endExclusive])
                 {
                     Processor.UpdateInstancing(instancingComponent, instancingData);
-                    TransferData(Context, instancingComponent, instancingData.RenderInstancing);
+                    TransferData(Context, instancingComponent, instancingData);
                 }
             }
         }
 
-        private static void TransferData(RenderContext context, InstancingComponent instancingComponent, RenderInstancing renderInstancing)
+        private static void TransferData(RenderContext context, InstancingComponent instancingComponent, InstancingData instancingData)
         {
+            var renderInstancing = instancingData.RenderInstancing;
             var instancing = instancingComponent.Type;
+
+            // The versions of two instancings do not compare, so one that replaced another is uploaded
+            if (instancingData.Instancing != instancing)
+            {
+                instancingData.Instancing = instancing;
+                renderInstancing.UploadedVersion = -1;
+            }
+
             // Get final instance count
             var instanceCount = instancingComponent.Enabled ? instancing.InstanceCount : 0;
             renderInstancing.InstanceCount = instanceCount;
@@ -123,6 +134,7 @@ namespace Stride.Engine.Processors
                     renderInstancing.BuffersManagedByUser = false;
                     renderInstancing.WorldMatrices = instancingUserArray.WorldMatrices;
                     renderInstancing.WorldInverseMatrices = instancingUserArray.WorldInverseMatrices;
+                    renderInstancing.Version = instancingUserArray.Version;
 
                     if (renderInstancing.InstanceWorldBuffer == null || renderInstancing.InstanceWorldBuffer.ElementCount < instanceCount)
                     {
@@ -131,6 +143,7 @@ namespace Stride.Engine.Processors
 
                         renderInstancing.InstanceWorldBuffer = CreateMatrixBuffer(context.GraphicsDevice, instanceCount);
                         renderInstancing.InstanceWorldInverseBuffer = CreateMatrixBuffer(context.GraphicsDevice, instanceCount);
+                        renderInstancing.UploadedVersion = -1;
                     }
 
                 }
