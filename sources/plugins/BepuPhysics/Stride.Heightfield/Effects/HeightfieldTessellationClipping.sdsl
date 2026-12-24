@@ -1,0 +1,44 @@
+// Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net).
+// Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
+
+#ifndef InputControlPointCount
+#define InputControlPointCount 3
+#endif
+
+namespace Stride.Heightfield
+{
+    /// <summary>
+    /// Clips a patch at the sides of the view only when it stays outside after it moved up or down by the length
+    /// of its longest edge: the domain stage moves the inside of the patch away from the plane of its corners.
+    /// </summary>
+    shader HeightfieldTessellationClipping : TessellationBase, NormalStream
+    {
+        stage override float ComputeClipping(InputPatch<Input, InputControlPointCount> input, const OutputPatch<Input2, 3> output, inout Constants constants)
+        {
+            float margin = max(distance(input[0].PositionWS.xyz, input[1].PositionWS.xyz),
+                           max(distance(input[1].PositionWS.xyz, input[2].PositionWS.xyz), distance(input[2].PositionWS.xyz, input[0].PositionWS.xyz)));
+
+            float3 corners = ComputeClippingSides(input[0].PositionWS.xyz)
+                           + ComputeClippingSides(input[1].PositionWS.xyz)
+                           + ComputeClippingSides(input[2].PositionWS.xyz);
+
+            float3 moved = ComputeClippingSides(input[0].PositionWS.xyz - margin * input[0].normalWS)
+                         + ComputeClippingSides(input[0].PositionWS.xyz + margin * input[0].normalWS)
+                         + ComputeClippingSides(input[1].PositionWS.xyz - margin * input[1].normalWS)
+                         + ComputeClippingSides(input[1].PositionWS.xyz + margin * input[1].normalWS)
+                         + ComputeClippingSides(input[2].PositionWS.xyz - margin * input[2].normalWS)
+                         + ComputeClippingSides(input[2].PositionWS.xyz + margin * input[2].normalWS);
+
+            // A patch behind the camera is clipped by its corners: the tessellation has no screen size for it.
+            // 6 and 12 when all the points are on the outer side of the same plane.
+            return abs(corners.z) == 6.0f || any(abs(moved.xy) == 12.0f) ? 1.0 : 0.0;
+        }
+
+        // The sides of the clip planes that a point is on
+        float3 ComputeClippingSides(float3 positionWS)
+        {
+            float4 clipPosition = this.ComputeShadingPosition(float4(positionWS, 1.0f));
+            return sign(clipPosition.xyz + clipPosition.www) + sign(clipPosition.xyz - clipPosition.www);
+        }
+    };
+}

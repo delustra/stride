@@ -14,13 +14,14 @@ namespace Stride.Heightfield;
 
 /// <summary>
 /// Basic rendering component for an <see cref="IHeightfieldSource"/> mesh.
-/// Rendered as a uniformly dense plane static, or around the camera (<see cref="VirtualPlaneRatio"/>).
+/// Rendered as tiles of a plane that covers the heightfield, or as one plane around the camera (<see cref="VirtualPlaneRatio"/>).
 /// Work in conjunction with a material hosting a <see cref="HeightfieldDisplacementFeature"/>.
 /// </summary>
 [DataContract("HeightfieldModelComponent")]
 [Display("Heightfield Model Component", Expand = ExpandRule.Once)]
 [ComponentCategory("Model")]
 [DefaultEntityComponentProcessor(typeof(Processor))]
+[DefaultEntityComponentRenderer(typeof(HeightfieldTileProcessor))]
 public class HeightfieldModelComponent : EntityComponent
 {
     private int _version = 1;
@@ -37,6 +38,31 @@ public class HeightfieldModelComponent : EntityComponent
     public RenderGroup RenderGroup { get; set; }
 
     /// <summary>
+    /// The heightfield that this component draws. Its coarse blocks give each tile the range of its own heights.
+    /// </summary>
+    /// <remarks>
+    /// Without it, each tile takes the range of the whole heightfield, and a view culls fewer of them.
+    /// A tile reads its range once: heights that change later do not move its bounds.
+    /// </remarks>
+    [DefaultValue(null)]
+    public IHeightfieldPhysicsSource? HeightfieldSource { get; set; }
+
+    /// <summary>
+    /// A tile closer to the camera than this many times its size is replaced by four tiles with quads of half the size.
+    /// </summary>
+    /// <remarks>
+    /// Used when the material tessellates and displaces in the domain stage: the tessellation hides the change of size.
+    /// Otherwise all tiles have quads of the same size.
+    /// The size of the quads doubles as many times as two divides <see cref="Tessellation"/> minus one: 257 or 513 give every size, 128 only one.
+    /// The camera is the first one of the graphics compositor.
+    /// </remarks>
+    [DataMemberRange(minimum: 0)]
+    [DefaultValue(1.5f)]
+    public float TileSplitDistance { get; set; } = 1.5f;
+
+    internal int Version => _version;
+
+    /// <summary>
     /// Control whether the plane is stretched across the whole heightfield (0), or centered around the camera (>=1), best for very large terrain.
     /// A value greater than one stretches the mesh across a larger amount of heightfield subdivision,
     /// for example: two would have a ratio of two heightfield subdivisions per vertices
@@ -46,10 +72,6 @@ public class HeightfieldModelComponent : EntityComponent
     /// <summary>
     /// The amount of subdivisions for the plane, 4 producing a grid of 4^2 vertices
     /// </summary>
-    /// <remarks>
-    /// When using material tessellation, steep slopes may inadvertently cause some of the triangles to be culled out.
-    /// Increase this value and reduce maximum subdivision on your tessellation to alleviate this issue.
-    /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">Value must be greater than one</exception>
     [DataMemberRange(minimum: 2)]
     public int Tessellation
@@ -97,14 +119,19 @@ public class HeightfieldModelComponent : EntityComponent
 
             foreach (var (heightfieldRendering, data) in ComponentDatas)
             {
-                if (data.Version != heightfieldRendering._version)
+                // HeightfieldTileProcessor draws a plane that covers the whole heightfield
+                bool drawsPlane = heightfieldRendering.VirtualPlaneRatio > 0;
+                if (!drawsPlane)
+                {
+                    Dispose(ref data.Model);
+                    data.ModelComponent.Model = null;
+                    data.Version = 0;
+                }
+                else if (data.Version != heightfieldRendering._version)
                 {
                     data.Version = heightfieldRendering._version;
                     Generate(ref data.Model, data.ModelComponent, heightfieldRendering);
                 }
-
-                if (data.Model == null)
-                    continue;
 
                 data.ModelComponent.RenderGroup = heightfieldRendering.RenderGroup;
 
@@ -136,6 +163,9 @@ public class HeightfieldModelComponent : EntityComponent
                 var cellSize = planeSize / renderedCellCount;
                 parameterCollection.Set(HeightfieldDisplacementPropertiesKeys.PlaneCellSize, cellSize);
                 parameterCollection.Set(HeightfieldDisplacementPropertiesKeys.PlaneSize, planeSize);
+
+                if (data.Model == null)
+                    continue;
 
                 BoundingBox bb;
                 bb.Minimum = default;

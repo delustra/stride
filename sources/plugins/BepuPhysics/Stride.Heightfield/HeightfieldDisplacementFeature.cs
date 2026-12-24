@@ -74,6 +74,7 @@ public class HeightfieldDisplacementFeature : MaterialFeature, IMaterialDisplace
             vertexMixin.Mixins.Add(displacementWindow);
             vertexMixin.AddComposition("inner", displacementSource);
             context.SetStreamFinalModifier<MaterialDisplacementMapFeature>(MaterialShaderStage.Vertex, vertexMixin);
+            context.AddFinalCallback(MaterialShaderStage.Domain, AddTessellationClipping);
         }
         else
         {
@@ -88,5 +89,12 @@ public class HeightfieldDisplacementFeature : MaterialFeature, IMaterialDisplace
         // Note: Using 'MaterialDisplacementMapFeature' to test the type specific conditional AddAdjacentEdgeAverageShaders,
         // will likely need a custom handler
         context.SetStreamFinalModifier<MaterialDisplacementMapFeature>(Stage == DisplacementMapStage.Vertex ? MaterialShaderStage.Vertex : MaterialShaderStage.Domain, beforePixelShader);
+    }
+
+    // The tessellation clips a patch by its corners, before this feature moves the inside of the patch
+    private static void AddTessellationClipping(MaterialShaderStage stage, MaterialGeneratorContext context)
+    {
+        if (context.Parameters.Get(MaterialKeys.TessellationShader) is ShaderMixinSource tessellationShader)
+            tessellationShader.Mixins.Add(new ShaderClassSource("HeightfieldTessellationClipping"));
     }
 }

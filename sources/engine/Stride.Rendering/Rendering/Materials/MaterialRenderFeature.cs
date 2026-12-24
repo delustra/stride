@@ -219,11 +219,13 @@ namespace Stride.Rendering.Materials
                     {
                         var tessellationMeshDraw = tessellationState.MeshDraw;
 
-                        if (tessellationState.Method != material.TessellationMethod)
+                        // Also when the mesh got another draw since the patches were made from it
+                        if (tessellationState.Method != material.TessellationMethod || tessellationState.SourceMeshDraw != renderMesh.ActiveMeshDraw)
                         {
                             tessellationState.Method = material.TessellationMethod;
 
                             var oldMeshDraw = renderMesh.ActiveMeshDraw;
+                            tessellationState.SourceMeshDraw = oldMeshDraw;
                             tessellationMeshDraw = new MeshDraw
                             {
                                 VertexBuffers = oldMeshDraw.VertexBuffers,
@@ -525,6 +527,8 @@ namespace Stride.Rendering.Materials
             public StrideTessellationMethod Method;
             public Buffer GeneratedIndicesAEN;
             public MeshDraw MeshDraw;
+            // The draw of the mesh that MeshDraw was made from
+            public MeshDraw SourceMeshDraw;
 
             public void Dispose()
             {
