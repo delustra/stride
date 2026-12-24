@@ -18,12 +18,6 @@ namespace Stride.Rendering
         public Matrix[] WorldMatrices;
         public Matrix[] WorldInverseMatrices;
 
-        /// <summary> The version of the matrices, which grows each time they change. </summary>
-        public int Version;
-
-        /// <summary> The version of the matrices that <see cref="InstanceWorldBuffer"/> holds, or -1 when it holds none. </summary>
-        public int UploadedVersion = -1;
-
         // GPU buffers
         public bool BuffersManagedByUser;
         public Buffer InstanceWorldBuffer;

@@ -26,7 +26,6 @@ namespace Stride.Rendering
         public bool BuffersManagedByUser;
         public Buffer InstanceWorldBuffer;
         public Buffer InstanceWorldInverseBuffer;
-        public RenderInstancing Source;
     }
 
     public class InstancingRenderFeature : SubRenderFeature
@@ -89,7 +88,6 @@ namespace Stride.Rendering
                     instancingData.WorldInverseMatrices = renderInstancing.WorldInverseMatrices;
                     instancingData.InstanceWorldBuffer = renderInstancing.InstanceWorldBuffer;
                     instancingData.InstanceWorldInverseBuffer = renderInstancing.InstanceWorldInverseBuffer;
-                    instancingData.Source = renderInstancing;
 
                     bufferUploaded[renderInstancing.InstanceWorldBuffer] = renderInstancing.BuffersManagedByUser;
                 }
@@ -181,15 +179,10 @@ namespace Stride.Rendering
                 if (instancingData.InstanceCount <= 0 || instancingData.BuffersManagedByUser || !bufferUploaded.TryGetValue(instancingData.InstanceWorldBuffer, out var uploaded) || uploaded)
                     continue;
 
-                // A buffer keeps what was written into it last, so matrices that did not change since are not uploaded again.
-                bufferUploaded[instancingData.InstanceWorldBuffer] = true;
-                var source = instancingData.Source;
-                if (source.UploadedVersion == source.Version)
-                    continue;
-
                 SetBufferData(context.CommandList, instancingData.InstanceWorldBuffer, instancingData.WorldMatrices, instancingData.InstanceCount);
                 SetBufferData(context.CommandList, instancingData.InstanceWorldInverseBuffer, instancingData.WorldInverseMatrices, instancingData.InstanceCount);
-                source.UploadedVersion = source.Version;
+
+                bufferUploaded[instancingData.InstanceWorldBuffer] = true;
             }
 
             // Assign buffers to render node
