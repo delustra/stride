@@ -20,6 +20,12 @@ public sealed class HingeConstraintComponent : TwoBodyConstraintComponent<Hinge>
         SpringSettings = new SpringSettings(30, 5)
     };
 
+    private protected override Hinge GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffsetA = FromCenterOfMass(A, BepuConstraint.LocalOffsetA),
+        LocalOffsetB = FromCenterOfMass(B, BepuConstraint.LocalOffsetB)
+    };
+
     /// <inheritdoc/>
     public Vector3 LocalOffsetA
     {

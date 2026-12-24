@@ -29,7 +29,7 @@ public class StaticComponent : CollidableComponent
     /// This is performed automatically by the engine at the end of the frame when this entity's <see cref="TransformComponent"/> has been moved,
     /// you may call this manually earlier if needed.<br/><br/>
     /// Moving statics is very inefficient, do not write to this property every frame.<br/><br/>
-    /// This value is slightly offset from this entity's Transform <see cref="TransformComponent.Position"/> based on its <see cref="CollidableComponent.CenterOfMass"/>.<br/><br/>
+    /// This is the position of the entity in the physics scene, not the position of its <see cref="CollidableComponent.CenterOfMass"/>.<br/><br/>
     /// Writing to this property is equivalent to calling <see cref="Teleport"/>.<br/><br/>
     /// This property overwrites this <see cref="Entity.Transform"/>'s data.
     /// </remarks>
@@ -37,7 +37,7 @@ public class StaticComponent : CollidableComponent
     [DataMemberIgnore]
     public Vector3 Position
     {
-        get => StaticReference?.Pose.Position.ToStride() ?? default;
+        get => StaticReference is { } sRef ? sRef.Pose.Position.ToStride() - Orientation * CenterOfMass : default;
         set => Teleport(value, Orientation);
     }
 
@@ -88,6 +88,19 @@ public class StaticComponent : CollidableComponent
     /// <remarks> Statics are not affected by forces, <see cref="AttachInner"/> discards the inertia </remarks>
     internal override bool ShouldCalculateInertia => false;
 
+    protected override bool CanReshape => StaticReference is not null;
+
+    /// <inheritdoc cref="CollidableComponent.ReshapeInner"/>
+    protected override void ReshapeInner(TypedIndex shapeIndex, BodyInertia shapeInertia, Vector3 centerOfMassShift)
+    {
+        Debug.Assert(StaticReference is not null);
+
+        var sRef = StaticReference.Value;
+        sRef.Pose.Position += (Orientation * centerOfMassShift).ToNumeric();
+        sRef.SetShape(shapeIndex);
+        sRef.UpdateBounds();
+    }
+
     protected override void AttachInner(NRigidPose pose, BodyInertia shapeInertia, TypedIndex shapeIndex)
     {
         Debug.Assert(Processor is not null);
@@ -133,14 +146,13 @@ public class StaticComponent : CollidableComponent
     /// <remarks>
     /// This is performed automatically by the engine at the end of the frame when this entity's <see cref="TransformComponent"/> has been moved,
     /// you may call this manually earlier if needed<br/><br/>
-    /// <paramref name="position"/> is slightly offset from this entity's Transform <see cref="TransformComponent.Position"/> based on its <see cref="CollidableComponent.CenterOfMass"/>.<br/><br/>
     /// This method overwrites this <see cref="Entity.Transform"/>'s data.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="orientation"/> must be normalized; <paramref name="position"/> must be finite</exception>
     public void Teleport(Vector3 position, Quaternion orientation)
     {
         TeleportNoTransformUpdate(position, orientation);
-        UpdateTransformationComponent(position, orientation);
+        UpdateTransformationComponent(position + orientation * CenterOfMass, orientation);
     }
 
     /// <inheritdoc cref="Teleport"/>
@@ -152,7 +164,7 @@ public class StaticComponent : CollidableComponent
         if (StaticReference is { } staticRef)
         {
             staticRef.Pose.Orientation = orientation.ToNumeric();
-            staticRef.Pose.Position = position + CenterOfMass;
+            staticRef.Pose.Position = position + orientation * CenterOfMass;
             staticRef.UpdateBounds();
         }
     }

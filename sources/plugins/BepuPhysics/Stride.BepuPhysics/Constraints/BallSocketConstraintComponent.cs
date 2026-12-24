@@ -34,6 +34,12 @@ public sealed class BallSocketConstraintComponent : TwoBodyConstraintComponent<B
 {
     public BallSocketConstraintComponent() => BepuConstraint = new() { SpringSettings = new SpringSettings(30, 5) };
 
+    private protected override BallSocket GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffsetA = FromCenterOfMass(A, BepuConstraint.LocalOffsetA),
+        LocalOffsetB = FromCenterOfMass(B, BepuConstraint.LocalOffsetB)
+    };
+
     /// <inheritdoc/>
     public Vector3 LocalOffsetA
     {

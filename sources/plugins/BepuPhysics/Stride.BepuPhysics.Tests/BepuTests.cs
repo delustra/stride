@@ -184,6 +184,316 @@ namespace Stride.BepuPhysics.Tests
         }
 
         [Fact]
+        public static void ReshapeKeepsPoseVelocityAndAnchorsTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var compound = new CompoundCollider
+                {
+                    Colliders =
+                    {
+                        new BoxCollider { PositionLocal = new Vector3(-1, 0, 0) },
+                        new BoxCollider { PositionLocal = new Vector3(0, 0, 0) },
+                        new BoxCollider { PositionLocal = new Vector3(1, 0, 0) },
+                    }
+                };
+                var body = new BodyComponent { Collider = compound };
+                var other = new BodyComponent { Collider = new CompoundCollider { Colliders = { new BoxCollider() } } };
+                var hinge = new HingeConstraintComponent
+                {
+                    A = body, B = other,
+                    LocalOffsetA = new Vector3(0, 1, 0), LocalOffsetB = new Vector3(0, -1, 0),
+                    LocalHingeAxisA = Vector3.UnitX, LocalHingeAxisB = Vector3.UnitX,
+                };
+
+                var otherEntity = new Entity { other };
+                otherEntity.Transform.Position = new Vector3(0, 2, 0);
+                game.SceneSystem.SceneInstance.RootScene.Entities.AddRange(new[] { new Entity { body }, otherEntity, new Entity { hinge } });
+                body.Simulation!.PoseGravity = Vector3.Zero;
+
+                Assert.True(hinge.Attached);
+                Assert.Equal(Vector3.Zero, body.CenterOfMass);
+                var entityPosition = body.Entity.Transform.Position;
+                var anchor = body.Position + body.Orientation * hinge.LocalOffsetA;
+
+                compound.Colliders.RemoveAt(2);
+
+                Assert.True(hinge.Attached);
+                AssertNear(new Vector3(-0.5f, 0, 0), body.CenterOfMass);
+                AssertNear(entityPosition, body.Position);
+                Assert.Equal(new Vector3(0, 1, 0), hinge.LocalOffsetA);
+                AssertNear(new Vector3(0.5f, 1, 0), hinge.SolverDescription.LocalOffsetA.ToStride());
+                AssertNear(anchor, body.Position + body.Orientation * hinge.LocalOffsetA);
+
+                await body.Simulation.AfterUpdate();
+
+                AssertNear(entityPosition, body.Entity.Transform.Position);
+                AssertNear(anchor, body.Position + body.Orientation * hinge.LocalOffsetA);
+
+                var linear = new Vector3(0, 0, 3);
+                var angular = new Vector3(0, 2, 0);
+                body.LinearVelocity = linear;
+                body.AngularVelocity = angular;
+                anchor = body.Position + body.Orientation * hinge.LocalOffsetA;
+
+                compound.Colliders.RemoveAt(0);
+
+                var shift = body.Orientation * new Vector3(0.5f, 0, 0);
+                Assert.True(hinge.Attached);
+                AssertNear(Vector3.Zero, body.CenterOfMass);
+                AssertNear(angular, body.AngularVelocity);
+                AssertNear(linear + Vector3.Cross(angular, shift), body.LinearVelocity);
+                AssertNear(anchor, body.Position + body.Orientation * hinge.LocalOffsetA);
+
+                compound.Colliders.RemoveAt(0);
+
+                Assert.False(hinge.Attached);
+                Assert.Null(body.Simulation);
+
+                game.Exit();
+            });
+            RunGameTest(game);
+        }
+
+        [Fact]
+        public static void ReshapeKeepsAWeldInPlaceTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var compoundA = new CompoundCollider { Colliders = { new BoxCollider(), new BoxCollider { PositionLocal = new Vector3(0, 0, 1) } } };
+                var compoundB = new CompoundCollider { Colliders = { new BoxCollider(), new BoxCollider { PositionLocal = new Vector3(2, 0, 0) } } };
+                var a = new BodyComponent { Collider = compoundA };
+                var b = new BodyComponent { Collider = compoundB };
+
+                var entityA = new Entity { a };
+                entityA.Transform.Rotation = Quaternion.RotationY(MathUtil.DegreesToRadians(30));
+                var entityB = new Entity { b };
+                entityB.Transform.Position = new Vector3(0, 3, 0);
+                entityB.Transform.Rotation = Quaternion.RotationZ(MathUtil.DegreesToRadians(70));
+                game.SceneSystem.SceneInstance.RootScene.Entities.AddRange(new[] { entityA, entityB });
+                a.Simulation!.PoseGravity = Vector3.Zero;
+
+                var weld = new WeldConstraintComponent
+                {
+                    A = a, B = b,
+                    LocalOffset = Quaternion.Invert(a.Orientation) * (b.Position - a.Position),
+                    LocalOrientation = b.Orientation * Quaternion.Invert(a.Orientation),
+                };
+                game.SceneSystem.SceneInstance.RootScene.Entities.Add(new Entity { weld });
+
+                Assert.True(weld.Attached);
+                AssertNear(b.Orientation * Vector3.UnitX, a.Orientation * (weld.LocalOrientation * Vector3.UnitX));
+                AssertNear(b.Position, a.Position + a.Orientation * weld.LocalOffset);
+
+                compoundB.Colliders.RemoveAt(1);
+
+                AssertNear(Vector3.Zero, b.CenterOfMass);
+                AssertNear(b.Position, a.Position + a.Orientation * weld.LocalOffset);
+
+                compoundA.Colliders.RemoveAt(1);
+
+                AssertNear(Vector3.Zero, a.CenterOfMass);
+                AssertNear(b.Position, a.Position + a.Orientation * weld.LocalOffset);
+
+                await a.Simulation.AfterUpdate();
+
+                AssertNear(Vector3.Zero, entityA.Transform.Position);
+                AssertNear(new Vector3(0, 3, 0), entityB.Transform.Position);
+
+                game.Exit();
+            });
+            RunGameTest(game);
+        }
+
+        [Fact]
+        public static void ReshapeKeepsAStaticInPlaceTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var compound = new CompoundCollider
+                {
+                    Colliders =
+                    {
+                        new BoxCollider { PositionLocal = new Vector3(-1, 0, 0) },
+                        new BoxCollider { PositionLocal = new Vector3(0, 0, 0) },
+                        new BoxCollider { PositionLocal = new Vector3(1, 0, 0) },
+                    }
+                };
+                var @static = new StaticComponent { Collider = compound };
+                var entity = new Entity { @static };
+                var origin = new Vector3(0, 2, 0);
+                var rotation = Quaternion.RotationY(MathF.PI / 2);
+                entity.Transform.Position = origin;
+                entity.Transform.Rotation = rotation;
+                game.SceneSystem.SceneInstance.RootScene.Entities.Add(entity);
+
+                var simulation = @static.Simulation!;
+                bool Hit(Vector3 localBox, out HitInfo hit) => simulation.RayCast(origin + rotation * localBox + new Vector3(0, 10, 0), -Vector3.UnitY, 20, out hit);
+
+                Assert.True(Hit(new Vector3(1, 0, 0), out _));
+                Assert.True(Hit(Vector3.Zero, out var middleBefore));
+
+                compound.Colliders.RemoveAt(2);
+
+                AssertNear(new Vector3(-0.5f, 0, 0), @static.CenterOfMass);
+                AssertNear(origin, @static.Position);
+                Assert.True(Hit(Vector3.Zero, out var middleAfter));
+                AssertNear(middleBefore.Point, middleAfter.Point);
+                Assert.False(Hit(new Vector3(1, 0, 0), out _));
+
+                await simulation.AfterUpdate();
+
+                Assert.True(Hit(Vector3.Zero, out middleAfter));
+                AssertNear(middleBefore.Point, middleAfter.Point);
+                Assert.False(Hit(new Vector3(1, 0, 0), out _));
+
+                // The processor moves the static with its entity
+                origin = new Vector3(3, 2, 0);
+                rotation = Quaternion.RotationY(MathF.PI);
+                entity.Transform.Position = origin;
+                entity.Transform.Rotation = rotation;
+                await game.Script.NextFrame();
+                await game.Script.NextFrame();
+
+                AssertNear(origin, @static.Position);
+                Assert.True(Hit(new Vector3(-1, 0, 0), out _));
+                Assert.False(Hit(new Vector3(1, 0, 0), out _));
+
+                origin = new Vector3(0, 2, 5);
+                rotation = Quaternion.RotationY(MathF.PI / 2);
+                @static.Teleport(origin, rotation);
+
+                AssertNear(origin, @static.Position);
+                AssertNear(origin, entity.Transform.Position);
+                Assert.True(Hit(new Vector3(-1, 0, 0), out _));
+                Assert.False(Hit(new Vector3(1, 0, 0), out _));
+
+                game.Exit();
+            });
+            RunGameTest(game);
+        }
+
+        [Fact]
+        public static void PoseStartsFromTheEntityTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var body = new BodyComponent { Collider = OffCenterCompound(2) };
+                var entity = new Entity { body };
+                entity.Transform.Position = new Vector3(1, 2, 3);
+                entity.Transform.Rotation = Quaternion.RotationZ(MathF.PI / 2);
+                game.SceneSystem.SceneInstance.RootScene.Entities.Add(entity);
+                body.Simulation!.PoseGravity = Vector3.Zero;
+
+                AssertNear(new Vector3(1, 0, 0), body.CenterOfMass);
+                AssertNear(new Vector3(1, 2, 3), body.Position);
+                AssertNear(new Vector3(1, 3, 3), body.Pose!.Value.Position.ToStride());
+
+                var position = new Vector3(-4, 0, 1);
+                var orientation = Quaternion.RotationY(MathF.PI / 2);
+                body.Teleport(position, orientation);
+
+                AssertNear(position, body.Position);
+                AssertNear(position, entity.Transform.Position);
+                AssertNear(position + orientation * body.CenterOfMass, body.Pose!.Value.Position.ToStride());
+
+                body.LinearVelocity = new Vector3(1, 0, 0);
+                body.AngularVelocity = new Vector3(0, 2, 0);
+                AssertNear(body.LinearVelocity, body.GetVelocityAt(position + orientation * body.CenterOfMass));
+                AssertNear(body.LinearVelocity + Vector3.Cross(body.AngularVelocity, orientation * -body.CenterOfMass), body.GetVelocityAt(position));
+
+                body.SetVelocityAt(position, new Vector3(0, 0, 3), new Vector3(0, 1, 0));
+                AssertNear(new Vector3(0, 0, 3), body.GetVelocityAt(position));
+                AssertNear(new Vector3(0, 1, 0), body.AngularVelocity);
+
+                var targetPosition = position + new Vector3(0, 0.1f, 0);
+                var targetOrientation = Quaternion.RotationY(MathF.PI / 2 + 0.1f);
+                body.SetTargetPose(targetPosition, targetOrientation);
+                await body.Simulation.AfterUpdate();
+
+                AssertNear(targetPosition, body.Position, 1e-3f);
+                AssertNear(targetOrientation * Vector3.UnitX, body.Orientation * Vector3.UnitX, 1e-3f);
+
+                game.Exit();
+            });
+            RunGameTest(game);
+        }
+
+        [Fact]
+        public static void RestoredStateFitsAnotherCenterOfMassTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var scene = game.SceneSystem.SceneInstance.RootScene;
+                var body = new BodyComponent { Collider = OffCenterCompound(3) };
+                var entity = new Entity { body };
+                var other = new BodyComponent { Collider = OffCenterCompound(1) };
+                var otherEntity = new Entity { other };
+                otherEntity.Transform.Position = new Vector3(0, 2, 0);
+                var socket = new BallSocketConstraintComponent { A = body, B = other, LocalOffsetA = new Vector3(0, 1, 0), LocalOffsetB = new Vector3(0, -1, 0) };
+                scene.Entities.AddRange(new[] { entity, otherEntity, new Entity { socket } });
+                var simulation = body.Simulation!;
+                simulation.PoseGravity = Vector3.Zero;
+
+                var position = new Vector3(0.5f, 0, 0);
+                var orientation = Quaternion.RotationX(0.4f);
+                var angular = new Vector3(0, 2, 1);
+                body.Teleport(position, orientation);
+                body.SetVelocityAt(position, new Vector3(0, 0, 3), angular);
+                var point = position + orientation * Vector3.UnitZ;
+                var pointVelocity = body.GetVelocityAt(point);
+                var velocity = body.GetVelocityAt(position);
+
+                scene.Entities.Remove(entity);
+                Assert.False(socket.Attached);
+                body.Collider = OffCenterCompound(2);
+                scene.Entities.Add(entity);
+                body.Teleport(position, orientation);
+                body.SetVelocityAt(position, velocity, angular);
+
+                AssertNear(new Vector3(1, 0, 0), body.CenterOfMass);
+                AssertNear(position, body.Position);
+                AssertNear(pointVelocity, body.GetVelocityAt(point));
+                Assert.True(socket.Attached);
+                Assert.Equal(new Vector3(0, 1, 0), socket.LocalOffsetA);
+                AssertNear(new Vector3(-1, 1, 0), socket.SolverDescription.LocalOffsetA.ToStride());
+
+                await simulation.AfterUpdate();
+                game.Exit();
+            });
+            RunGameTest(game);
+        }
+
+        /// <summary> Boxes in a row along X, two units apart, the first one is at the entity </summary>
+        private static CompoundCollider OffCenterCompound(int boxes)
+        {
+            var compound = new CompoundCollider();
+            for (int i = 0; i < boxes; i++)
+                compound.Colliders.Add(new BoxCollider { PositionLocal = new Vector3(i * 2, 0, 0) });
+            return compound;
+        }
+
+        private static void AssertNear(Vector3 expected, Vector3 actual, float tolerance = 1e-4f)
+        {
+            Assert.True((expected - actual).Length() < tolerance, $"expected {expected}, got {actual}");
+        }
+
+        [Fact]
         public static void ConstraintsForceTest()
         {
             var game = new GameTest();

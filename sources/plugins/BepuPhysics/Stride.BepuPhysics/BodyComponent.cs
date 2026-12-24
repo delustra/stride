@@ -28,6 +28,10 @@ public class BodyComponent : CollidableComponent
     [DataMemberIgnore]
     internal BodyReference? BodyReference { get; private set; }
 
+    /// <summary> <see cref="CollidableComponent.CenterOfMass"/> in world space, the position the simulation works with </summary>
+    [DataMemberIgnore]
+    internal Vector3 CenterOfMassPosition => BodyReference?.Pose.Position.ToStride() ?? default;
+
     [DataMemberIgnore]
     internal BodyComponent? Parent;
 
@@ -188,8 +192,11 @@ public class BodyComponent : CollidableComponent
     }
 
     /// <summary>
-    /// The translation velocity in unit per second
+    /// The translation velocity of the center of mass in unit per second
     /// </summary>
+    /// <remarks>
+    /// Use <see cref="GetVelocityAt"/> for the velocity of another point of this body
+    /// </remarks>
     [DataMemberIgnore]
     public Vector3 LinearVelocity
     {
@@ -244,7 +251,7 @@ public class BodyComponent : CollidableComponent
     /// Using this property to move objects around is not recommended,
     /// as it disregards any collider that may overlap with the body at this new position,
     /// you should make sure the area is clear to ensure this object does not become stuck in the scenery.<br/><br/>
-    /// This value is slightly offset from this entity's Transform <see cref="TransformComponent.Position"/> based on its <see cref="CollidableComponent.CenterOfMass"/><br/><br/>
+    /// This is the position of the entity in the physics scene, not the position of its <see cref="CollidableComponent.CenterOfMass"/>.<br/><br/>
     /// Writing to this property is equivalent to calling <see cref="Teleport"/>.<br/><br/>
     /// This method overwrites this <see cref="Entity.Transform"/>'s data.
     /// </remarks>
@@ -252,7 +259,7 @@ public class BodyComponent : CollidableComponent
     [DataMemberIgnore]
     public Vector3 Position
     {
-        get => BodyReference?.Pose.Position.ToStride() ?? default;
+        get => CenterOfMassPosition - Orientation * CenterOfMass;
         [Obsolete($"Setter will be removed in a future version, use {nameof(SetTargetPose)} or {nameof(Teleport)}")]
         set => Teleport(value, Orientation);
     }
@@ -344,13 +351,36 @@ public class BodyComponent : CollidableComponent
     }
 
     /// <summary>
+    /// The linear velocity in unit per second of the point of this body which is at <paramref name="worldPoint"/>
+    /// </summary>
+    /// <remarks>
+    /// The velocity at <see cref="Position"/> does not depend on the center of mass, save that one if the collider may differ when you restore it with <see cref="SetVelocityAt"/>
+    /// </remarks>
+    public Vector3 GetVelocityAt(Vector3 worldPoint)
+    {
+        return LinearVelocity + Vector3.Cross(AngularVelocity, worldPoint - CenterOfMassPosition);
+    }
+
+    /// <summary>
+    /// Set <see cref="AngularVelocity"/>, and <see cref="LinearVelocity"/> such that the point of this body which is at <paramref name="worldPoint"/> moves at <paramref name="linear"/>
+    /// </summary>
+    /// <remarks>
+    /// Does not wake the body up
+    /// </remarks>
+    public void SetVelocityAt(Vector3 worldPoint, Vector3 linear, Vector3 angular)
+    {
+        AngularVelocity = angular;
+        LinearVelocity = linear + Vector3.Cross(angular, CenterOfMassPosition - worldPoint);
+    }
+
+    /// <summary>
     /// Applies an explosive force at a specific offset off of this body which will affect both its angular and linear velocity
     /// </summary>
     /// <remarks>
     /// Does not wake the body up
     /// </remarks>
     /// <param name="impulse">Impulse to apply to the velocity</param>
-    /// <param name="impulseOffset">World space offset from the center of the body to apply the impulse at</param>
+    /// <param name="impulseOffset">World space offset from the center of mass of the body to apply the impulse at</param>
     public void ApplyImpulse(Vector3 impulse, Vector3 impulseOffset)
     {
         BodyReference?.ApplyImpulse(impulse.ToNumeric(), impulseOffset.ToNumeric());
@@ -384,12 +414,11 @@ public class BodyComponent : CollidableComponent
     /// <remarks>
     /// Using this function to move objects around is not recommended as it results in unrealistic forces being applied on this body, or unexpected stuttering depending on the input.
     /// Consider using a constraint between this body and whatever it is following, or using the different Impulse methods instead <br/><br/>
-    /// <paramref name="targetPosition"/> is slightly offset from this entity's Transform <see cref="TransformComponent.Position"/> based on its <see cref="CollidableComponent.CenterOfMass"/> <br/><br/>
     /// This method sets this body's <see cref="LinearVelocity"/> and <see cref="AngularVelocity"/>, setting these properties after the call would overwrite the result of this method
     /// </remarks>
     public void SetTargetPose(Vector3 targetPosition, Quaternion targetOrientation)
     {
-        SetTargetPose(targetPosition);
+        SetTargetCenterOfMass(targetPosition + targetOrientation * CenterOfMass);
         SetTargetPose(targetOrientation);
     }
 
@@ -399,17 +428,19 @@ public class BodyComponent : CollidableComponent
     /// <remarks>
     /// Using this function to move objects around is not recommended as it results in unrealistic forces being applied on this body, or unexpected stuttering depending on the input.
     /// Consider using a constraint between this body and whatever it is following, or using the different Impulse methods instead <br/><br/>
-    /// <paramref name="targetPosition"/> is slightly offset from this entity's Transform <see cref="TransformComponent.Position"/> based on its <see cref="CollidableComponent.CenterOfMass"/> <br/><br/>
+    /// This expects the body to keep its orientation, use <see cref="SetTargetPose(Vector3, Quaternion)"/> when it rotates as well <br/><br/>
     /// This method sets this body's <see cref="LinearVelocity"/>, setting these properties after the call would overwrite the result of this method
     /// </remarks>
-    public void SetTargetPose(Vector3 targetPosition)
+    public void SetTargetPose(Vector3 targetPosition) => SetTargetCenterOfMass(targetPosition + Orientation * CenterOfMass);
+
+    private void SetTargetCenterOfMass(Vector3 target)
     {
         if (Simulation is null)
             return;
 
         float deltaTime = (float)Simulation.FixedTimeStep.TotalSeconds;
 
-        var newVelocity = (targetPosition - Position) / deltaTime;
+        var newVelocity = (target - CenterOfMassPosition) / deltaTime;
         // Zero is written too, to cancel velocity from other sources, but it does not wake the body
         if (newVelocity.LengthSquared() > float.Epsilon)
             Awake = true;
@@ -453,7 +484,6 @@ public class BodyComponent : CollidableComponent
     /// Using this method to move objects around is not recommended,
     /// as it disregards any collider that may overlap with the body at this new position,
     /// you should make sure the area is clear to ensure this object does not become stuck in the scenery.<br/><br/>
-    /// <paramref name="position"/> is slightly offset from this entity's Transform <see cref="TransformComponent.Position"/> based on its <see cref="CollidableComponent.CenterOfMass"/>.<br/><br/>
     /// This method overwrites this <see cref="Entity.Transform"/>'s data.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="orientation"/> must be normalized; <paramref name="position"/> must be finite</exception>
@@ -462,15 +492,16 @@ public class BodyComponent : CollidableComponent
         position.ValidateRange(nameof(Teleport), nameof(position));
         orientation.ValidateRange(nameof(Teleport), nameof(orientation));
 
+        var center = position + orientation * CenterOfMass;
         if (BodyReference is { } bodyRef)
         {
             bodyRef.Pose.Orientation = orientation.ToNumeric();
-            bodyRef.Pose.Position = position;
+            bodyRef.Pose.Position = center;
             bodyRef.UpdateBounds();
             PreviousPose = CurrentPose = bodyRef.Pose; // Update interpolation data as well
         }
 
-        UpdateTransformationComponent(position, orientation);
+        UpdateTransformationComponent(center, orientation);
     }
 
     /// <inheritdoc cref="Teleport"/>
@@ -479,6 +510,33 @@ public class BodyComponent : CollidableComponent
 
     protected override ref MaterialProperties MaterialProperties => ref Simulation!.CollidableMaterials[BodyReference!.Value];
     protected internal override NRigidPose? Pose => BodyReference?.Pose;
+
+    protected override bool CanReshape => BodyReference is not null;
+
+    /// <inheritdoc cref="CollidableComponent.ReshapeInner"/>
+    protected override void ReshapeInner(TypedIndex shapeIndex, BodyInertia shapeInertia, Vector3 centerOfMassShift)
+    {
+        Debug.Assert(BodyReference is not null);
+
+        var bRef = BodyReference.Value;
+        _nativeInertia = shapeInertia;
+
+        var localShift = centerOfMassShift.ToNumeric();
+        var worldShift = System.Numerics.Vector3.Transform(localShift, bRef.Pose.Orientation);
+        bRef.Pose.Position += worldShift;
+        bRef.Velocity.Linear += System.Numerics.Vector3.Cross(bRef.Velocity.Angular, worldShift);
+        PreviousPose.Position += System.Numerics.Vector3.Transform(localShift, PreviousPose.Orientation);
+        CurrentPose.Position += System.Numerics.Vector3.Transform(localShift, CurrentPose.Orientation);
+
+        bRef.SetLocalInertia(Kinematic ? new BodyInertia() : shapeInertia);
+        bRef.SetShape(shapeIndex);
+
+        if (BoundConstraints is not null && centerOfMassShift != Vector3.Zero)
+        {
+            foreach (var constraint in BoundConstraints)
+                constraint.TryUpdateDescription();
+        }
+    }
 
     /// <inheritdoc cref="CollidableComponent.AttachInner"/>
     protected override void AttachInner(NRigidPose pose, BodyInertia shapeInertia, TypedIndex shapeIndex)

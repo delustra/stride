@@ -21,6 +21,14 @@ public sealed class OneBodyLinearServoConstraintComponent : OneBodyConstraintCom
         SpringSettings = new SpringSettings(30, 5)
     };
 
+    private protected override OneBodyLinearServo GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffset = FromCenterOfMass(A, BepuConstraint.LocalOffset)
+    };
+
+    /// <summary>
+    /// Offset from the entity of body A to its attachment in A's local space.
+    /// </summary>
     public Vector3 LocalOffset
     {
         get

@@ -17,6 +17,12 @@ public sealed class SwivelHingeConstraintComponent : TwoBodyConstraintComponent<
 {
     public SwivelHingeConstraintComponent() => BepuConstraint = new() { SpringSettings = new SpringSettings(30, 5) };
 
+    private protected override SwivelHinge GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffsetA = FromCenterOfMass(A, BepuConstraint.LocalOffsetA),
+        LocalOffsetB = FromCenterOfMass(B, BepuConstraint.LocalOffsetB)
+    };
+
     /// <inheritdoc/>
     public Vector3 LocalOffsetA
     {

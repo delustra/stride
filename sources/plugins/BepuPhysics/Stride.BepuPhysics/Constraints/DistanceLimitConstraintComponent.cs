@@ -28,6 +28,12 @@ public sealed class DistanceLimitConstraintComponent : TwoBodyConstraintComponen
 {
     public DistanceLimitConstraintComponent() => BepuConstraint = new() { SpringSettings = new SpringSettings(30, 5) };
 
+    private protected override DistanceLimit GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffsetA = FromCenterOfMass(A, BepuConstraint.LocalOffsetA),
+        LocalOffsetB = FromCenterOfMass(B, BepuConstraint.LocalOffsetB)
+    };
+
     /// <inheritdoc/>
     public Vector3 LocalOffsetA
     {

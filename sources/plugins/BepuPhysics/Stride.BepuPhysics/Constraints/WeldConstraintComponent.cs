@@ -21,11 +21,16 @@ public sealed class WeldConstraintComponent : TwoBodyConstraintComponent<Weld>, 
         SpringSettings = new SpringSettings(30, 5)
     };
 
+    private protected override Weld GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffset = FromCenterOfMass(A, BepuConstraint.LocalOffset) + (LocalOrientation * (B?.CenterOfMass ?? Vector3.Zero)).ToNumeric()
+    };
+
     /// <summary>
-    /// Offset from body A to body B in the local space of A
+    /// Offset from the entity of body A to the entity of body B in the local space of A
     /// </summary>
     /// <usedoc>
-    /// Offset from body A to body B in the local space of A
+    /// Offset from the entity of body A to the entity of body B in the local space of A
     /// </usedoc>
     public Vector3 LocalOffset
     {

@@ -56,7 +56,7 @@ public readonly ref struct Contacts<TManifold> where TManifold : unmanaged, ICon
         Vector3 impactVelOther, impactVelThis;
         if (Other is BodyComponent bodyOther)
         {
-            impactVelOther = bodyOther.PreviousLinearVelocity + Vector3.Cross(bodyOther.PreviousAngularVelocity, impactPos - bodyOther.Position);
+            impactVelOther = bodyOther.PreviousLinearVelocity + Vector3.Cross(bodyOther.PreviousAngularVelocity, impactPos - bodyOther.CenterOfMassPosition);
             invMassOther = bodyOther.BodyInertia.InverseMass;
         }
         else
@@ -67,7 +67,7 @@ public readonly ref struct Contacts<TManifold> where TManifold : unmanaged, ICon
 
         if (EventSource is BodyComponent bodySource)
         {
-            impactVelThis = bodySource.PreviousLinearVelocity + Vector3.Cross(bodySource.PreviousAngularVelocity, impactPos - bodySource.Position);
+            impactVelThis = bodySource.PreviousLinearVelocity + Vector3.Cross(bodySource.PreviousAngularVelocity, impactPos - bodySource.CenterOfMassPosition);
             invMassThis = bodySource.BodyInertia.InverseMass;
         }
         else

@@ -17,6 +17,14 @@ public sealed class OneBodyLinearMotorConstraintComponent : OneBodyConstraintCom
 {
     public OneBodyLinearMotorConstraintComponent() => BepuConstraint = new() { Settings = new MotorSettings(1000, 10) };
 
+    private protected override OneBodyLinearMotor GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffset = FromCenterOfMass(A, BepuConstraint.LocalOffset)
+    };
+
+    /// <summary>
+    /// Offset from the entity of body A to its attachment in A's local space.
+    /// </summary>
     public Vector3 LocalOffset
     {
         get

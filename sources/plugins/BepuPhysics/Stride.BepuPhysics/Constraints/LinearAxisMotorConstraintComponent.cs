@@ -20,6 +20,12 @@ public sealed class LinearAxisMotorConstraintComponent : TwoBodyConstraintCompon
         Settings = new MotorSettings(1000, 10)
     };
 
+    private protected override LinearAxisMotor GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffsetA = FromCenterOfMass(A, BepuConstraint.LocalOffsetA),
+        LocalOffsetB = FromCenterOfMass(B, BepuConstraint.LocalOffsetB)
+    };
+
     /// <inheritdoc/>
     public Vector3 LocalOffsetA
     {

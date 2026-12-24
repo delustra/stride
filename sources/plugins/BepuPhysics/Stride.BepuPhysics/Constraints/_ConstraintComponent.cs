@@ -4,11 +4,13 @@
 using System.Diagnostics;
 using BepuPhysics;
 using BepuPhysics.Constraints;
+using Stride.Core.Mathematics;
 
 namespace Stride.BepuPhysics.Constraints;
 
 public abstract class ConstraintComponent<T> : ConstraintComponentBase where T : unmanaged, IConstraintDescription<T>
 {
+    /// <summary> The values set on this component, its offsets start from the entities of the bodies, see <see cref="GetSolverDescription"/> </summary>
     internal T BepuConstraint;
     private readonly List<BodyComponent> _attachedBodies = new();
     private ConstraintHandle _cHandle = new(-1);
@@ -101,9 +103,19 @@ public abstract class ConstraintComponent<T> : ConstraintComponentBase where T :
 
         Span<BodyHandle> validBodies = bodies[..count];
 
-        _cHandle = _bepuSimulation.Simulation.Solver.Add(validBodies, BepuConstraint);
+        _cHandle = _bepuSimulation.Simulation.Solver.Add(validBodies, GetSolverDescription());
 
         return ConstraintState.FullyOperational;
+    }
+
+    /// <summary> The description this constraint currently has in the solver, it has to be <see cref="Attached"/> </summary>
+    internal T SolverDescription
+    {
+        get
+        {
+            _bepuSimulation!.Simulation.Solver.GetDescription(_cHandle, out T description);
+            return description;
+        }
     }
 
     internal override void DetachConstraint()
@@ -118,12 +130,22 @@ public abstract class ConstraintComponent<T> : ConstraintComponentBase where T :
         _bepuSimulation = null;
     }
 
-    internal void TryUpdateDescription()
+    internal override void TryUpdateDescription()
     {
         if (_bepuSimulation != null && _cHandle.Value != -1 && _bepuSimulation.Simulation.Solver.ConstraintExists(_cHandle))
         {
-            _bepuSimulation.Simulation.Solver.ApplyDescription(_cHandle, BepuConstraint);
+            _bepuSimulation.Simulation.Solver.ApplyDescription(_cHandle, GetSolverDescription());
         }
+    }
+
+    /// <summary>
+    /// <see cref="BepuConstraint"/> with its offsets starting from the center of mass of each body, as the solver expects them
+    /// </summary>
+    private protected virtual T GetSolverDescription() => BepuConstraint;
+
+    private protected static System.Numerics.Vector3 FromCenterOfMass(BodyComponent? body, System.Numerics.Vector3 offset)
+    {
+        return body is null ? offset : offset - body.CenterOfMass.ToNumeric();
     }
 
     /// <inheritdoc/>

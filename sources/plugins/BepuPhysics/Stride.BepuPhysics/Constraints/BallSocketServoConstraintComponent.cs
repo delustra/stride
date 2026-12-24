@@ -21,6 +21,12 @@ public sealed class BallSocketServoConstraintComponent : TwoBodyConstraintCompon
         ServoSettings = new ServoSettings(10, 1, 1000)
     };
 
+    private protected override BallSocketServo GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffsetA = FromCenterOfMass(A, BepuConstraint.LocalOffsetA),
+        LocalOffsetB = FromCenterOfMass(B, BepuConstraint.LocalOffsetB)
+    };
+
     /// <inheritdoc/>
     public Vector3 LocalOffsetA
     {

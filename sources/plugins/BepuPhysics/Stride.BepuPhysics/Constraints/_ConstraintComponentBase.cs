@@ -80,6 +80,8 @@ public abstract class ConstraintComponentBase : EntityComponent
 
     internal abstract void DetachConstraint();
 
+    internal abstract void TryUpdateDescription();
+
     public enum ConstraintState
     {
         ConstraintNotInScene,

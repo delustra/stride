@@ -20,6 +20,14 @@ public sealed class BallSocketMotorConstraintComponent : TwoBodyConstraintCompon
         Settings = new MotorSettings(1000, 10)
     };
 
+    private protected override BallSocketMotor GetSolverDescription() => BepuConstraint with
+    {
+        LocalOffsetB = FromCenterOfMass(B, BepuConstraint.LocalOffsetB)
+    };
+
+    /// <summary>
+    /// Offset from the entity of body B to its attachment in B's local space.
+    /// </summary>
     public Vector3 LocalOffsetB
     {
         get
