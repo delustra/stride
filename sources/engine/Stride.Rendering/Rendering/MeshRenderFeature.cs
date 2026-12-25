@@ -244,14 +244,18 @@ namespace Stride.Rendering
                 // Draw
                 if (drawData.IndexBuffer == null)
                 {
-                    if (renderMesh.InstanceCount > 0)
+                    if (drawData.IndirectArguments != null)
+                        commandList.DrawInstanced(drawData.IndirectArguments, drawData.IndirectArgumentsOffset);
+                    else if (renderMesh.InstanceCount > 0)
                         commandList.DrawInstanced(drawData.DrawCount, renderMesh.InstanceCount, drawData.StartLocation);
                     else
                         commandList.Draw(drawData.DrawCount, drawData.StartLocation);
                 }
                 else
                 {
-                    if (renderMesh.InstanceCount > 0)
+                    if (drawData.IndirectArguments != null)
+                        commandList.DrawIndexedInstanced(drawData.IndirectArguments, drawData.IndirectArgumentsOffset);
+                    else if (renderMesh.InstanceCount > 0)
                         commandList.DrawIndexedInstanced(drawData.DrawCount, renderMesh.InstanceCount, drawData.StartLocation);
                     else
                         commandList.DrawIndexed(drawData.DrawCount, drawData.StartLocation);
