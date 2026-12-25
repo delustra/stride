@@ -20,7 +20,7 @@
 The engine of CrafterDudes: upstream `master` with the changes below, each merged from a branch of its own.
 `master` mirrors stride3d/stride.
 
-Upstream in `crafter`: `master` at [ab43b334a](https://github.com/stride3d/stride/commit/ab43b334a) (2026-12-23), version 4.6.0.
+Upstream in `crafter`: `master` at [190f19015](https://github.com/stride3d/stride/commit/190f19015) (2026-12-25), version 4.6.2, on the System.Numerics types.
 
 | Change | Branch | Upstream | What it does |
 | --- | --- | --- | --- |
@@ -30,7 +30,7 @@ Upstream in `crafter`: `master` at [ab43b334a](https://github.com/stride3d/strid
 | A model drawn elsewhere | `feat/model-drawn-elsewhere` | not proposed yet | `ModelComponent.DrawsItself`: a component with it false keeps its skeleton, bounds and animations and leaves its meshes to another renderer, which the game's instancing batches use |
 | Sleep changes reported | `feat/bepu-sleep-events` | [#4541](https://github.com/stride3d/stride/pull/4541) | `BepuSimulation.BodiesWoke` and `BodiesFellAsleep`: the bodies that woke and fell asleep in each tick; the game's asleep level of the world uses it |
 | Updates paused in place | `feat/pause-updates` | not proposed yet | `ScriptSystem.Pause`/`Resume` and `ISimulationUpdate.SimUpdateProcessor.Pause`/`Resume`: a sync script or a simulation update stays in the scene and leaves the loops of the frame and of the physics step; the game pauses the logic of what sleeps far from every player |
-| Instances uploaded on change | `feat/instancing-upload-on-change` | not proposed yet | `InstancingUserArray.Version` and `MarkChanged`: the render feature uploads the matrices of an instancing array only in a frame after they changed, and only for the visible meshes; code that writes the arrays in place calls `MarkChanged` |
+| Instances uploaded on change | `feat/instancing-upload-on-change` | [#4542](https://github.com/stride3d/stride/pull/4542) | `InstancingUserArray.Version` and `MarkChanged`: the render feature uploads the matrices of an instancing array only in a frame after they changed, and only for the visible meshes; code that writes the arrays in place calls `MarkChanged`, and matrices whose changes nobody counts are uploaded every frame |
 | Moved transforms reported | `feat/transforms-moved` | not proposed yet | `TransformProcessor.Moved`: the transforms whose world matrix changed in an update, compared only while something listens; the game's batches and replication look at what moved instead of every transform |
 | Pack (Crafter) | `crafter` only | fork-only | `pack-crafter.yml` builds the NuGet packages of a ref; `publish-crafter-feed.yml` puts the builds of `crafter` on the feed |
 
@@ -39,7 +39,7 @@ upstream, its row goes.
 
 ## The crafter builds
 
-Each build is a Stride custom build with the tag `crafter`, `4.6.0-crafter.<run>`, on the NuGet feed
+Each build is a Stride custom build with the tag `crafter`, `4.6.2-crafter.<run>`, on the NuGet feed
 <https://nuget.delustra.com/index.json>. Pack (Crafter) is started by hand. To see the builds in the launcher and the CLI:
 
 ```
