@@ -7,6 +7,7 @@ using Stride.Core;
 using Stride.Core.Mathematics;
 using Stride.Engine;
 using Stride.Engine.Design;
+using System.Numerics;
 
 namespace Stride.BepuPhysics.Constraints;
 
@@ -26,7 +27,7 @@ public sealed class WeldConstraintComponent : TwoBodyConstraintComponent<Weld>, 
         if (ReferenceEquals(body, A))
             LocalOffset -= shift;
         if (ReferenceEquals(body, B))
-            LocalOffset += LocalOrientation * shift;
+            LocalOffset += Vector3.Transform(shift, LocalOrientation);
     }
 
     /// <summary>
@@ -39,11 +40,11 @@ public sealed class WeldConstraintComponent : TwoBodyConstraintComponent<Weld>, 
     {
         get
         {
-            return BepuConstraint.LocalOffset.ToStride();
+            return BepuConstraint.LocalOffset;
         }
         set
         {
-            BepuConstraint.LocalOffset = value.ToNumeric();
+            BepuConstraint.LocalOffset = value;
             TryUpdateDescription();
         }
     }
@@ -58,11 +59,11 @@ public sealed class WeldConstraintComponent : TwoBodyConstraintComponent<Weld>, 
     {
         get
         {
-            return BepuConstraint.LocalOrientation.ToStride();
+            return BepuConstraint.LocalOrientation;
         }
         set
         {
-            BepuConstraint.LocalOrientation = value.ToNumeric();
+            BepuConstraint.LocalOrientation = value;
             TryUpdateDescription();
         }
     }

@@ -4,8 +4,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using Stride.Core.Collections;
-using Stride.Core.Mathematics;
 using Stride.Core.Threading;
 using Stride.Rendering;
 
@@ -184,8 +184,8 @@ namespace Stride.Engine.Processors
         }
 
         /// <summary> Whether two matrices are equal bit for bit, so the smallest move counts. </summary>
-        private static bool SameBits(in Matrix a, in Matrix b)
-            => System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix>(in a)).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix>(in b)));
+        private static bool SameBits(in Matrix4x4 a, in Matrix4x4 b)
+            => System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix4x4>(in a)).SequenceEqual(System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix4x4>(in b)));
 
         private static void UpdateTransformationsRecursive(FastCollection<TransformComponent> transforms, int from, int toExclusive)
         {

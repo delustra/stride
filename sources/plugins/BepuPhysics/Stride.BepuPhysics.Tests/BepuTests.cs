@@ -25,6 +25,7 @@ using Stride.Rendering.Lights;
 using Stride.Rendering.ProceduralModels;
 using System.Threading.Tasks;
 using System.Threading;
+using System.Numerics;
 
 namespace Stride.BepuPhysics.Tests
 {
@@ -257,7 +258,7 @@ namespace Stride.BepuPhysics.Tests
                 Assert.True(hinge.Attached);
                 Assert.Equal(Vector3.Zero, body.CenterOfMass);
                 var entityPosition = body.Entity.Transform.Position;
-                var anchor = body.Position + body.Orientation * hinge.LocalOffsetA;
+                var anchor = body.Position + Vector3.Transform(hinge.LocalOffsetA, body.Orientation);
 
                 compound.Colliders.RemoveAt(2);
 
@@ -265,27 +266,27 @@ namespace Stride.BepuPhysics.Tests
                 AssertNear(new Vector3(-0.5f, 0, 0), body.CenterOfMass);
                 AssertNear(new Vector3(-0.5f, 0, 0), body.Position);
                 AssertNear(new Vector3(0.5f, 1, 0), hinge.LocalOffsetA);
-                AssertNear(anchor, body.Position + body.Orientation * hinge.LocalOffsetA);
+                AssertNear(anchor, body.Position + Vector3.Transform(hinge.LocalOffsetA, body.Orientation));
 
                 await body.Simulation.AfterUpdate();
 
                 AssertNear(entityPosition, body.Entity.Transform.Position);
-                AssertNear(anchor, body.Position + body.Orientation * hinge.LocalOffsetA);
+                AssertNear(anchor, body.Position + Vector3.Transform(hinge.LocalOffsetA, body.Orientation));
 
                 var linear = new Vector3(0, 0, 3);
                 var angular = new Vector3(0, 2, 0);
                 body.LinearVelocity = linear;
                 body.AngularVelocity = angular;
-                anchor = body.Position + body.Orientation * hinge.LocalOffsetA;
+                anchor = body.Position + Vector3.Transform(hinge.LocalOffsetA, body.Orientation);
 
                 compound.Colliders.RemoveAt(0);
 
-                var shift = body.Orientation * new Vector3(0.5f, 0, 0);
+                var shift = Vector3.Transform(new Vector3(0.5f, 0, 0), body.Orientation);
                 Assert.True(hinge.Attached);
                 AssertNear(Vector3.Zero, body.CenterOfMass);
                 AssertNear(angular, body.AngularVelocity);
                 AssertNear(linear + Vector3.Cross(angular, shift), body.LinearVelocity);
-                AssertNear(anchor, body.Position + body.Orientation * hinge.LocalOffsetA);
+                AssertNear(anchor, body.Position + Vector3.Transform(hinge.LocalOffsetA, body.Orientation));
 
                 compound.Colliders.RemoveAt(0);
 
@@ -316,34 +317,34 @@ namespace Stride.BepuPhysics.Tests
                 var b = new BodyComponent { Collider = compoundB };
 
                 var entityA = new Entity { a };
-                entityA.Transform.Rotation = Quaternion.RotationY(MathUtil.DegreesToRadians(30));
+                entityA.Transform.Rotation = Quaternion.CreateRotationY(MathUtil.DegreesToRadians(30));
                 var entityB = new Entity { b };
                 entityB.Transform.Position = new Vector3(0, 3, 0);
-                entityB.Transform.Rotation = Quaternion.RotationZ(MathUtil.DegreesToRadians(70));
+                entityB.Transform.Rotation = Quaternion.CreateRotationZ(MathUtil.DegreesToRadians(70));
                 game.SceneSystem.SceneInstance.RootScene.Entities.AddRange(new[] { entityA, entityB });
                 a.Simulation!.PoseGravity = Vector3.Zero;
 
                 var weld = new WeldConstraintComponent
                 {
                     A = a, B = b,
-                    LocalOffset = Quaternion.Invert(a.Orientation) * (b.Position - a.Position),
-                    LocalOrientation = b.Orientation * Quaternion.Invert(a.Orientation),
+                    LocalOffset = Vector3.Transform(b.Position - a.Position, Quaternion.Inverse(a.Orientation)),
+                    LocalOrientation = Quaternion.Concatenate(b.Orientation, Quaternion.Inverse(a.Orientation)),
                 };
                 game.SceneSystem.SceneInstance.RootScene.Entities.Add(new Entity { weld });
 
                 Assert.True(weld.Attached);
-                AssertNear(b.Orientation * Vector3.UnitX, a.Orientation * (weld.LocalOrientation * Vector3.UnitX));
-                AssertNear(b.Position, a.Position + a.Orientation * weld.LocalOffset);
+                AssertNear(Vector3.Transform(Vector3.UnitX, b.Orientation), Vector3.Transform(Vector3.Transform(Vector3.UnitX, weld.LocalOrientation), a.Orientation));
+                AssertNear(b.Position, a.Position + Vector3.Transform(weld.LocalOffset, a.Orientation));
 
                 compoundB.Colliders.RemoveAt(1);
 
                 AssertNear(Vector3.Zero, b.CenterOfMass);
-                AssertNear(b.Position, a.Position + a.Orientation * weld.LocalOffset);
+                AssertNear(b.Position, a.Position + Vector3.Transform(weld.LocalOffset, a.Orientation));
 
                 compoundA.Colliders.RemoveAt(1);
 
                 AssertNear(Vector3.Zero, a.CenterOfMass);
-                AssertNear(b.Position, a.Position + a.Orientation * weld.LocalOffset);
+                AssertNear(b.Position, a.Position + Vector3.Transform(weld.LocalOffset, a.Orientation));
 
                 await a.Simulation.AfterUpdate();
 
@@ -380,13 +381,13 @@ namespace Stride.BepuPhysics.Tests
                 var @static = new StaticComponent { Collider = compound };
                 var entity = new Entity { @static };
                 var origin = new Vector3(0, 2, 0);
-                var rotation = Quaternion.RotationY(MathF.PI / 2);
+                var rotation = Quaternion.CreateRotationY(MathF.PI / 2);
                 entity.Transform.Position = origin;
                 entity.Transform.Rotation = rotation;
                 game.SceneSystem.SceneInstance.RootScene.Entities.Add(entity);
 
                 var simulation = @static.Simulation!;
-                bool Hit(Vector3 localBox, out HitInfo hit) => simulation.RayCast(origin + rotation * localBox + new Vector3(0, 10, 0), -Vector3.UnitY, 20, out hit);
+                bool Hit(Vector3 localBox, out HitInfo hit) => simulation.RayCast(origin + Vector3.Transform(localBox, rotation) + new Vector3(0, 10, 0), -Vector3.UnitY, 20, out hit);
 
                 Assert.True(Hit(new Vector3(1, 0, 0), out _));
                 Assert.True(Hit(Vector3.Zero, out var middleBefore));
@@ -394,7 +395,7 @@ namespace Stride.BepuPhysics.Tests
                 compound.Colliders.RemoveAt(2);
 
                 AssertNear(new Vector3(-0.5f, 0, 0), @static.CenterOfMass);
-                AssertNear(origin, @static.Position - rotation * @static.CenterOfMass);
+                AssertNear(origin, @static.Position - Vector3.Transform(@static.CenterOfMass, rotation));
                 Assert.True(Hit(Vector3.Zero, out var middleAfter));
                 AssertNear(middleBefore.Point, middleAfter.Point);
                 Assert.False(Hit(new Vector3(1, 0, 0), out _));
@@ -512,7 +513,7 @@ namespace Stride.BepuPhysics.Tests
                 killTrigger.StoppedTouching += (_, _) => passedGoal++;
 
                 sphere.Transform.Position.Y = 3;
-                slope.Transform.Rotation = Quaternion.RotationZ(10);
+                slope.Transform.Rotation = Quaternion.CreateRotationZ(10);
                 goal.Transform.Position.Y = -10;
 
                 game.SceneSystem.SceneInstance.RootScene.Entities.AddRange(new[] { sphere, slope, goal });
@@ -1105,8 +1106,8 @@ namespace Stride.BepuPhysics.Tests
                 simulation.PoseGravity = Vector3.Zero;
                 simulation.PoseAngularDamping = 0f;
 
-                var start = Quaternion.RotationYawPitchRoll(0.3f, 0.2f, 0.1f);
-                var target = start * Quaternion.RotationAxis(Vector3.Normalize(new Vector3(axisX, axisY, axisZ)), angle);
+                var start = Quaternion.CreateFromYawPitchRoll(0.3f, 0.2f, 0.1f);
+                var target = Quaternion.Concatenate(start, Quaternion.CreateFromAxisAngle(Vector3.Normalize(new Vector3(axisX, axisY, axisZ)), angle));
                 body.Teleport(Vector3.Zero, start);
 
                 body.SetTargetPose(target);

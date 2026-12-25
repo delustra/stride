@@ -4,9 +4,9 @@
 using Stride.BepuPhysics.Systems;
 using Stride.Core;
 using Stride.Core.Diagnostics;
-using Stride.Core.Mathematics;
 using Stride.Engine;
 using Stride.Engine.Design;
+using System.Numerics;
 
 namespace Stride.BepuPhysics.Constraints;
 
