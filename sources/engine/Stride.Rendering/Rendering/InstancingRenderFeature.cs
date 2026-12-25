@@ -181,10 +181,10 @@ namespace Stride.Rendering
                 if (instancingData.InstanceCount <= 0 || instancingData.BuffersManagedByUser || !bufferUploaded.TryGetValue(instancingData.InstanceWorldBuffer, out var uploaded) || uploaded)
                     continue;
 
-                // A buffer keeps what was written into it last, so matrices that did not change since are not uploaded again.
+                // A buffer keeps what was written into it last, so matrices that did not change since are not uploaded again. Version 0 means that nobody counts the changes.
                 bufferUploaded[instancingData.InstanceWorldBuffer] = true;
                 var source = instancingData.Source;
-                if (source.UploadedVersion == source.Version)
+                if (source.Version != 0 && source.UploadedVersion == source.Version)
                     continue;
 
                 SetBufferData(context.CommandList, instancingData.InstanceWorldBuffer, instancingData.WorldMatrices, instancingData.InstanceCount);

@@ -1,6 +1,7 @@
 // Copyright (c) .NET Foundation and Contributors (https://dotnetfoundation.org/ & https://stride3d.net)
 // Distributed under the MIT license. See the LICENSE.md file in the project root for more information.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -181,11 +182,8 @@ namespace Stride.Engine.Tests
             Assert.Empty(failures);
         }
 
-        /// <summary>
-        /// An instancing array that replaces another one is uploaded, also when both have the same version.
-        /// </summary>
-        [Fact]
-        public void AnInstancingArrayThatReplacesAnotherIsUploaded()
+        /// <summary> Runs each step and three frames after it, and returns the first matrix that the instancing buffer then holds. </summary>
+        private Matrix FirstUploadedMatrixAfter(params Action<TestInstancingProcessor>[] steps)
         {
             var game = new TestInstancingProcessor(false, 0);
             var uploaded = new Matrix();
@@ -197,17 +195,33 @@ namespace Stride.Engine.Tests
                 for (int i = 0; i < 3; i++)
                     await game.Script.NextFrame();
 
-                var replacement = new InstancingUserArray { ModelTransformUsage = ModelTransformUsage.PostMultiply };
-                replacement.UpdateWorldMatrices([Matrix.Translation(-1, 0, 0), Matrix.Translation(3, 0, 0)]);
-                game.entity.Get<InstancingComponent>().Type = replacement;
-                for (int i = 0; i < 3; i++)
-                    await game.Script.NextFrame();
+                foreach (var step in steps)
+                {
+                    step(game);
+                    for (int i = 0; i < 3; i++)
+                        await game.Script.NextFrame();
+                }
 
                 var renderInstancing = game.SceneSystem.SceneInstance.VisibilityGroups[0].Tags.Get(InstancingRenderFeature.ModelToInstancingMap).Values.Single();
                 uploaded = renderInstancing.InstanceWorldBuffer.GetData<Matrix>(game.GraphicsContext.CommandList)[0];
                 game.Exit();
             });
             RunGameTest(game);
+            return uploaded;
+        }
+
+        /// <summary>
+        /// An instancing array that replaces another one is uploaded, also when both have the same version.
+        /// </summary>
+        [Fact]
+        public void AnInstancingArrayThatReplacesAnotherIsUploaded()
+        {
+            var uploaded = FirstUploadedMatrixAfter(game =>
+            {
+                var replacement = new InstancingUserArray { ModelTransformUsage = ModelTransformUsage.PostMultiply };
+                replacement.UpdateWorldMatrices([Matrix.Translation(-1, 0, 0), Matrix.Translation(3, 0, 0)]);
+                game.entity.Get<InstancingComponent>().Type = replacement;
+            });
 
             Assert.Equal(Matrix.Translation(-1, 0, 0), uploaded);
         }
@@ -218,34 +232,39 @@ namespace Stride.Engine.Tests
         [Fact]
         public void AnArraySetWhileAMeshIsCulledIsUploaded()
         {
-            var game = new TestInstancingProcessor(false, 0);
-            var uploaded = new Matrix();
-            game.Script.AddTask(async () =>
-            {
-                game.ScreenShotAutomationEnabled = false;
-                await game.Script.NextFrame();
-                game.SceneSystem.GraphicsCompositor.RenderFeatures.OfType<MeshRenderFeature>().First().RenderFeatures.Add(new InstancingRenderFeature());
-                var model = game.modelComponent.Model;
-                var culledMesh = new Mesh(model.Meshes[0]);
-                game.modelComponent.Model = new Model { culledMesh, new Mesh(model.Meshes[0]), model.Materials[0] };
-                for (int i = 0; i < 3; i++)
-                    await game.Script.NextFrame();
-
-                culledMesh.BoundingBox = new BoundingBox(new Vector3(5000), new Vector3(5001));
-                for (int i = 0; i < 3; i++)
-                    await game.Script.NextFrame();
-
-                ((InstancingUserArray)game.entity.Get<InstancingComponent>().Type).UpdateWorldMatrices([Matrix.Translation(-1, 0, 0), Matrix.Translation(3, 0, 0)]);
-                for (int i = 0; i < 3; i++)
-                    await game.Script.NextFrame();
-
-                var renderInstancing = game.SceneSystem.SceneInstance.VisibilityGroups[0].Tags.Get(InstancingRenderFeature.ModelToInstancingMap).Values.Single();
-                uploaded = renderInstancing.InstanceWorldBuffer.GetData<Matrix>(game.GraphicsContext.CommandList)[0];
-                game.Exit();
-            });
-            RunGameTest(game);
+            Mesh culledMesh = null;
+            var uploaded = FirstUploadedMatrixAfter(
+                game =>
+                {
+                    var model = game.modelComponent.Model;
+                    culledMesh = new Mesh(model.Meshes[0]);
+                    game.modelComponent.Model = new Model { culledMesh, new Mesh(model.Meshes[0]), model.Materials[0] };
+                },
+                game => culledMesh.BoundingBox = new BoundingBox(new Vector3(5000), new Vector3(5001)),
+                game => ((InstancingUserArray)game.entity.Get<InstancingComponent>().Type).UpdateWorldMatrices([Matrix.Translation(-1, 0, 0), Matrix.Translation(3, 0, 0)]));
 
             Assert.Equal(Matrix.Translation(-1, 0, 0), uploaded);
+        }
+
+        /// <summary>
+        /// An array whose changes nobody marks is uploaded every frame.
+        /// </summary>
+        [Fact]
+        public void AnArrayThatNeverMarksAChangeIsUploadedEveryFrame()
+        {
+            var array = new UnmarkedArray { WorldMatrices = [Matrix.Translation(1, 0, 0)], WorldInverseMatrices = [Matrix.Translation(-1, 0, 0)] };
+            var uploaded = FirstUploadedMatrixAfter(
+                game => game.entity.Get<InstancingComponent>().Type = array,
+                game => array.WorldMatrices[0] = Matrix.Translation(-1, 0, 0));
+
+            Assert.Equal(Matrix.Translation(-1, 0, 0), uploaded);
+        }
+
+        /// <summary> An array that keeps its count and box itself, and never calls <see cref="InstancingUserArray.UpdateWorldMatrices"/>. </summary>
+        private class UnmarkedArray : InstancingUserArray
+        {
+            public override int InstanceCount => WorldMatrices.Length;
+            public override BoundingBox BoundingBox => new BoundingBox(new Vector3(-1), new Vector3(1));
         }
 
         [Theory]
