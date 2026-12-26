@@ -43,8 +43,9 @@ namespace Stride.Engine.Tests
             this.idleProcessors = idleProcessors;
             GraphicsDeviceManager.PreferredBackBufferWidth = 64;
             GraphicsDeviceManager.PreferredBackBufferHeight = 64;
-            // Instancing buffers are structured buffers
-            GraphicsDeviceManager.PreferredGraphicsProfile = [GraphicsProfile.Level_10_0];
+            // Instancing buffers are structured buffers, and the test package compiles effects for Level_9_3, which has none
+            GraphicsDeviceManager.PreferredGraphicsProfile = [GraphicsProfile.Level_11_0];
+            GraphicsDeviceManager.ShaderProfile = GraphicsProfile.Level_11_0;
         }
 
         protected override async Task LoadContent()
