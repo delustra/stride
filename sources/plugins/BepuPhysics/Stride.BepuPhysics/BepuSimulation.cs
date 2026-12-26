@@ -479,6 +479,30 @@ public sealed class BepuSimulation : IDisposable
     }
 
     /// <summary>
+    /// Finds the closest intersection between this ray and the shapes in the simulation that <paramref name="filter"/> accepts.
+    /// </summary>
+    /// <param name="origin">The start position for this ray</param>
+    /// <param name="dir">The normalized direction the ray is facing</param>
+    /// <param name="maxDistance">The maximum distance from the origin that hits will be collected</param>
+    /// <param name="result">An intersection in the world when this method returns true, an undefined value when this method returns false</param>
+    /// <param name="filter">Returns false for the collidables the ray should pass through</param>
+    /// <param name="collisionMask">Which layer should be hit</param>
+    /// <returns>True when the given ray intersects with a shape, false otherwise</returns>
+    public bool RayCast(in Vector3 origin, in Vector3 dir, float maxDistance, out HitInfo result, Func<CollidableComponent, bool> filter, CollisionMask collisionMask = CollisionMask.Everything)
+    {
+        var handler = new RayClosestHitHandler(this, collisionMask) { Filter = filter };
+        Simulation.RayCast(origin, dir, maxDistance, BufferPool, ref handler);
+        if (handler.HitInformation.HasValue)
+        {
+            result = handler.HitInformation.Value;
+            return true;
+        }
+
+        result = default;
+        return false;
+    }
+
+    /// <summary>
     /// Collect intersections between the given ray and shapes in this simulation.
     /// </summary>
     /// <remarks>
@@ -532,6 +556,32 @@ public sealed class BepuSimulation : IDisposable
     public bool SweepCast<TShape>(in TShape shape, in SRigidPose pose, in SBodyVelocity velocity, float maxDistance, out HitInfo result, CollisionMask collisionMask = CollisionMask.Everything) where TShape : unmanaged, IConvexShape //== collider "RayCast"
     {
         var handler = new RayClosestHitHandler(this, collisionMask);
+        Simulation.Sweep(shape, pose.ToBepu(), velocity.ToBepu(), maxDistance, BufferPool, ref handler);
+        if (handler.HitInformation.HasValue)
+        {
+            result = handler.HitInformation.Value;
+            return true;
+        }
+
+        result = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Finds the closest contact between <paramref name="shape"/> and the shapes in the simulation that <paramref name="filter"/> accepts when thrown in <paramref name="velocity"/> direction.
+    /// </summary>
+    /// <param name="shape">The shape thrown at the scene</param>
+    /// <param name="pose">Initial position for the shape</param>
+    /// <param name="velocity">Velocity used to throw the shape</param>
+    /// <param name="maxDistance">The maximum distance, or amount of time along the path of the <paramref name="velocity"/></param>
+    /// <param name="result">The resulting contact when this method returns true, an undefined value when this method returns false</param>
+    /// <param name="filter">Returns false for the collidables the shape should pass through</param>
+    /// <param name="collisionMask">Which layer should be hit</param>
+    /// <typeparam name="TShape"></typeparam>
+    /// <returns>True when the shape hits another one on its path, false otherwise</returns>
+    public bool SweepCast<TShape>(in TShape shape, in SRigidPose pose, in SBodyVelocity velocity, float maxDistance, out HitInfo result, Func<CollidableComponent, bool> filter, CollisionMask collisionMask = CollisionMask.Everything) where TShape : unmanaged, IConvexShape
+    {
+        var handler = new RayClosestHitHandler(this, collisionMask) { Filter = filter };
         Simulation.Sweep(shape, pose.ToBepu(), velocity.ToBepu(), maxDistance, BufferPool, ref handler);
         if (handler.HitInformation.HasValue)
         {

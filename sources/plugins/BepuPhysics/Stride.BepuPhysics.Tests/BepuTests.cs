@@ -916,6 +916,48 @@ namespace Stride.BepuPhysics.Tests
         }
 
         [Fact]
+        public static void CastFilterTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var near = new StaticComponent { Collider = new CompoundCollider { Colliders = { new BoxCollider() } } };
+                var far = new StaticComponent { Collider = new CompoundCollider { Colliders = { new BoxCollider() } } };
+
+                var e1 = new Entity { near };
+                var e2 = new Entity { far };
+
+                e1.Transform.Position.Y = 3;
+
+                game.SceneSystem.SceneInstance.RootScene.Entities.AddRange(new[] { e1, e2 });
+
+                var simulation = e1.GetSimulation();
+                var origin = new Vector3(0, 6, 0);
+                var down = new Vector3(0, -1, 0);
+                var pose = new RigidPose(origin, Quaternion.Identity);
+                var velocity = new BodyVelocity(down, default);
+                Func<CollidableComponent, bool> notNear = c => c != near;
+
+                Assert.True(simulation.RayCast(origin, down, 10, out var hit));
+                Assert.Same(near, hit.Collidable);
+                Assert.True(simulation.RayCast(origin, down, 10, out hit, notNear));
+                Assert.Same(far, hit.Collidable);
+                Assert.False(simulation.RayCast(origin, down, 10, out _, _ => false));
+
+                Assert.True(simulation.SweepCast(new Sphere(0.25f), pose, velocity, 10, out hit));
+                Assert.Same(near, hit.Collidable);
+                Assert.True(simulation.SweepCast(new Sphere(0.25f), pose, velocity, 10, out hit, notNear));
+                Assert.Same(far, hit.Collidable);
+                Assert.False(simulation.SweepCast(new Sphere(0.25f), pose, velocity, 10, out _, _ => false));
+
+                game.Exit();
+            });
+            RunGameTest(game);
+        }
+
+        [Fact]
         public static void OnSimulationUpdateRemovalTest()
         {
             var game = new GameTest();
