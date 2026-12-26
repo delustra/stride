@@ -14,10 +14,16 @@ internal struct RayClosestHitHandler(BepuSimulation sim, CollisionMask collision
 {
     public CollidableComponent? ShapeHandled { get; init; }
 
+    public Func<CollidableComponent, bool>? Filter { get; init; }
+
     public HitInfo? HitInformation { get; set; }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public bool AllowTest(CollidableReference collidable) => sim.ShouldPerformPhysicsTest(collisionMask, collidable);
+    public bool AllowTest(CollidableReference collidable)
+    {
+        var component = sim.GetComponent(collidable);
+        return collisionMask.IsSet(component.CollisionLayer) && (Filter is null || Filter(component));
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool AllowTest(CollidableReference collidable, int childIndex) => true;
