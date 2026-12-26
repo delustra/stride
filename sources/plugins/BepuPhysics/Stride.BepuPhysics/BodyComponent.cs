@@ -18,6 +18,7 @@ namespace Stride.BepuPhysics;
 public class BodyComponent : CollidableComponent
 {
     private bool _kinematic = false;
+    private bool _rotationLocked = false;
     private bool _gravity = true;
     private ContinuousDetection _continuous = ContinuousDetection.Discrete;
     private float _sleepThreshold = 0.01f;
@@ -61,8 +62,33 @@ public class BodyComponent : CollidableComponent
             {
 #warning Norbo: maybe setting bRef.LocalInertia is enough instead of getting and applying description ... ?
                 bRef.GetDescription(out var description);
-                description.LocalInertia = Kinematic ? new BodyInertia() : _nativeInertia;
+                description.LocalInertia = LocalInertia;
                 bRef.ApplyDescription(description);
+            }
+        }
+    }
+
+    /// <summary>
+    /// When set, forces and collisions do not rotate this body: it keeps its mass, and its inertia tensor is infinite.
+    /// </summary>
+    /// <remarks>
+    /// Setting it clears <see cref="AngularVelocity"/>. An angular velocity written afterward still turns the body.
+    /// </remarks>
+    [Display(category: CategoryForces)]
+    public bool RotationLocked
+    {
+        get => _rotationLocked;
+        set
+        {
+            if (_rotationLocked == value)
+                return;
+
+            _rotationLocked = value;
+            if (BodyReference is { } bRef)
+            {
+                bRef.SetLocalInertia(LocalInertia);
+                if (value)
+                    bRef.Velocity.Angular = default;
             }
         }
     }
@@ -478,6 +504,19 @@ public class BodyComponent : CollidableComponent
     [Obsolete($"This method will be removed in the future, use {nameof(Teleport)} instead")]
     public void SetPose(Vector3 position, Quaternion orientation) => Teleport(position, orientation);
 
+    /// <summary> The inertia the simulation uses for this body: the one of its collider, changed by <see cref="Kinematic"/> and <see cref="RotationLocked"/> </summary>
+    private BodyInertia LocalInertia
+    {
+        get
+        {
+            if (Kinematic)
+                return new BodyInertia();
+            if (RotationLocked)
+                return new BodyInertia { InverseMass = _nativeInertia.InverseMass };
+            return _nativeInertia;
+        }
+    }
+
     protected override ref MaterialProperties MaterialProperties => ref Simulation!.CollidableMaterials[BodyReference!.Value];
     protected internal override NRigidPose? Pose => BodyReference?.Pose;
 
@@ -487,10 +526,8 @@ public class BodyComponent : CollidableComponent
         Debug.Assert(Simulation is not null);
 
         _nativeInertia = shapeInertia;
-        if (Kinematic)
-            shapeInertia = new BodyInertia();
 
-        var bDescription = BodyDescription.CreateDynamic(pose, shapeInertia, shapeIndex, new(SleepThreshold, MinimumTimestepCountUnderThreshold));
+        var bDescription = BodyDescription.CreateDynamic(pose, LocalInertia, shapeIndex, new(SleepThreshold, MinimumTimestepCountUnderThreshold));
 
         if (BodyReference is { } bRef)
         {

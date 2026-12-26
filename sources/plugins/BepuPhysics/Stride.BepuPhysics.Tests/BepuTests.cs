@@ -723,6 +723,55 @@ namespace Stride.BepuPhysics.Tests
             Assert.Equal(3, ticks); ticks = 0;
         }
 
+        [Fact]
+        public static void RotationLockedTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var body = new BodyComponent { Collider = new CompoundCollider { Colliders = { new BoxCollider() } }, RotationLocked = true, Gravity = false };
+                var e = new Entity { body };
+                game.SceneSystem.SceneInstance.RootScene.Entities.Add(e);
+
+                AssertLocked();
+
+                // The body leaves the simulation and returns with its entity
+                e.Remove(body);
+                Assert.Null(body.Simulation);
+                e.Transform.Position = new Vector3(5, 0, 0);
+                e.Add(body);
+                Assert.NotNull(body.Simulation);
+                Assert.Equal(new Vector3(5, 0, 0), body.Position);
+                AssertLocked();
+
+                body.Collider = new CompoundCollider { Colliders = { new SphereCollider() } };
+                AssertLocked();
+
+                body.Kinematic = true;
+                body.Kinematic = false;
+                AssertLocked();
+
+                body.RotationLocked = false;
+                body.ApplyAngularImpulse(new Vector3(1, 2, 3));
+                Assert.NotEqual(Vector3.Zero, body.AngularVelocity);
+
+                body.RotationLocked = true;
+                Assert.Equal(Vector3.Zero, body.AngularVelocity);
+
+                game.Exit();
+
+                void AssertLocked()
+                {
+                    Assert.True(body.BodyInertia.InverseMass > 0);
+                    body.ApplyAngularImpulse(new Vector3(1, 2, 3));
+                    Assert.Equal(Vector3.Zero, body.AngularVelocity);
+                }
+            });
+            RunGameTest(game);
+        }
+
         [Theory]
         [InlineData(0f, 1f, 0f, 0.2f)]
         [InlineData(1f, 1f, 0f, 2.5f)]
