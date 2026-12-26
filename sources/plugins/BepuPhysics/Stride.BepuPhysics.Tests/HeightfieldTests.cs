@@ -316,16 +316,16 @@ namespace Stride.BepuPhysics.Tests
             return hSource;
         }
 
-        private class HeightfieldSourceTest(IHeightfieldSampler Sampler) : IHeightfieldPhysicsSource
+        internal class HeightfieldSourceTest(IHeightfieldSampler Sampler, float size = 193, int subdivision = 27) : IHeightfieldPhysicsSource
         {
             private const int CoarseBlockInterval = 10;
             private int _coarseBlocksSubdivision;
             private HeightRange[] _coarseBlocks = Array.Empty<HeightRange>();
             private bool _initialized = false;
 
-            public float Size => 193;
+            public float Size => size;
 
-            public int Subdivision => 27;
+            public int Subdivision => subdivision;
 
             public float MinHeight
             {
