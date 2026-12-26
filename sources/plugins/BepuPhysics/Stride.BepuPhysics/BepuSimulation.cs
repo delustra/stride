@@ -52,6 +52,8 @@ public sealed class BepuSimulation : IDisposable
 
     internal CharacterControllers Characters { get; }
 
+    internal List<BodyOnLegsComponent> BodiesOnLegs { get; } = new();
+
     internal BufferPool BufferPool { get; }
 
     internal CollidableProperty<MaterialProperties> CollidableMaterials { get; } = new();
@@ -357,6 +359,9 @@ public sealed class BepuSimulation : IDisposable
 
         Characters = new CharacterControllers(BufferPool);
         Characters.Initialize(Simulation);
+
+        Simulation.Solver.Register<StaticLegsSupportConstraint>();
+        Simulation.Solver.Register<DynamicLegsSupportConstraint>();
 
         Dispatcher.OnMaxDegreeOfParallelismChanged += RefreshWorkerCount;
     }
@@ -808,9 +813,18 @@ public sealed class BepuSimulation : IDisposable
 
             Elider.SimulationUpdate(_simulationUpdateComponents, this, simTimeStepInSec);
 
+            // After every SimulationUpdate, whatever their order, so the support a component gives there is the one this step solves
+            foreach (var body in BodiesOnLegs)
+                body.UpdateLegs();
+
             Dispatcher.ForBatched(Bodies.Count, new UpdatePreviousVelocities { Bodies = Bodies });
 
             Simulation.Timestep(simTimeStepInSec, _threadDispatcher); //perform physic simulation using SimulationFixedStep
+
+            float substepDuration = simTimeStepInSec / Simulation.Solver.SubstepCount;
+            foreach (var body in BodiesOnLegs)
+                body.ReadSupportForce(substepDuration);
+
             ContactEvents.Flush(); //Fire event handler stuff.
 
             if (turnOffSoftStart)
