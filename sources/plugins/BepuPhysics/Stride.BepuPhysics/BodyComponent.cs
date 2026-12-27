@@ -498,7 +498,18 @@ public class BodyComponent : CollidableComponent
         }
 
         UpdateTransformationComponent(position, orientation);
+        OnTeleported();
     }
+
+    /// <summary>
+    /// Called after <see cref="Teleport"/> moved this body and its entity, for a derived class to bring along what it keeps about the pose.
+    /// </summary>
+    /// <remarks>
+    /// Writing <see cref="Position"/> or <see cref="Orientation"/> is a teleport too.
+    /// The motion of the simulation and <see cref="SetTargetPose(Vector3, Quaternion)"/> are not.
+    /// Neither is entering the simulation or a change of <see cref="CollidableComponent.Collider"/>: they leave the entity where it is.
+    /// </remarks>
+    protected virtual void OnTeleported() { }
 
     /// <inheritdoc cref="Teleport"/>
     [Obsolete($"This method will be removed in the future, use {nameof(Teleport)} instead")]
