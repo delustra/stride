@@ -1179,6 +1179,34 @@ namespace Stride.BepuPhysics.Tests
             RunGameTest(game);
         }
 
+        [Fact]
+        public static void OnTeleportedTest()
+        {
+            var game = new GameTest();
+            game.Script.AddTask(async () =>
+            {
+                game.ScreenShotAutomationEnabled = false;
+
+                var counter = new TeleportCounter { Collider = new CompoundCollider { Colliders = { new SphereCollider() } }, Gravity = false };
+                BodyComponent body = counter;
+                game.SceneSystem.SceneInstance.RootScene.Entities.Add(new Entity { body });
+
+                // Entering the simulation and moving in it are no teleports
+                body.LinearVelocity = new Vector3(1, 0, 0);
+                for (int i = 0; i < 3; i++)
+                    body.Simulation!.Update(body.Simulation.FixedTimeStep);
+                Assert.NotEqual(Vector3.Zero, body.Position);
+                Assert.Equal(0, counter.Teleports);
+
+                body.Teleport(new Vector3(0, 5, 0), Quaternion.Identity);
+                Assert.Equal(1, counter.Teleports);
+                Assert.Equal(new Vector3(0, 5, 0), counter.PositionWhenTeleported);
+
+                game.Exit();
+            });
+            RunGameTest(game);
+        }
+
         [Theory]
         [InlineData(0f, 1f, 0f, 0.2f)]
         [InlineData(1f, 1f, 0f, 2.5f)]
@@ -1214,6 +1242,18 @@ namespace Stride.BepuPhysics.Tests
                 game.Exit();
             });
             RunGameTest(game);
+        }
+
+        private class TeleportCounter : BodyComponent
+        {
+            public int Teleports;
+            public Vector3 PositionWhenTeleported;
+
+            protected override void OnTeleported()
+            {
+                Teleports++;
+                PositionWhenTeleported = Position;
+            }
         }
 
         private class SimUpdateListener : ScriptComponent, ISimulationUpdate
