@@ -20,7 +20,7 @@
 The engine of CrafterDudes: upstream `master` with the changes below, each merged from a branch of its own.
 `master` mirrors stride3d/stride.
 
-Upstream in `crafter`: `master` at [190f19015](https://github.com/stride3d/stride/commit/190f19015) (2026-12-25), version 4.6.2, on the System.Numerics types.
+Upstream in `crafter`: `master` at [01179e7e4](https://github.com/stride3d/stride/commit/01179e7e4) (2026-12-28), version 4.6.3, on the System.Numerics types.
 
 | Change | Branch | Upstream | What it does |
 | --- | --- | --- | --- |
@@ -28,9 +28,7 @@ Upstream in `crafter`: `master` at [190f19015](https://github.com/stride3d/strid
 | A body follows a moved center of mass | `feat/body-shift-center-of-mass` (on `fix/compound-change-in-place`) | not proposed yet | `BodyComponent.ShiftCenterOfMassFrom`: a body whose pose and constraints were restored against an older center of mass moves them as a reshape would have; the game's load uses it when it builds a creation's shapes again |
 | Game Studio on Windows on Arm | `feat/gamestudio-win-arm64` | fork-only | The WPF Game Studio package also holds a win-arm64 apphost, so Game Studio runs as an arm64 process |
 | A model drawn elsewhere | `feat/model-drawn-elsewhere` | not proposed yet | `ModelComponent.DrawsItself`: a component with it false keeps its skeleton, bounds and animations and leaves its meshes to another renderer, which the game's instancing batches use |
-| Sleep changes reported | `feat/bepu-sleep-events` | [#4541](https://github.com/stride3d/stride/pull/4541) | `BepuSimulation.BodiesWoke` and `BodiesFellAsleep`: the bodies that woke and fell asleep in each tick; the game's asleep level of the world uses it |
 | Updates paused in place | `feat/pause-updates` | not proposed yet | `ScriptSystem.Pause`/`Resume` and `ISimulationUpdate.SimUpdateProcessor.Pause`/`Resume`: a sync script or a simulation update stays in the scene and leaves the loops of the frame and of the physics step; the game pauses the logic of what sleeps far from every player |
-| Instances uploaded on change | `feat/instancing-upload-on-change` | [#4542](https://github.com/stride3d/stride/pull/4542) | `InstancingUserArray.Version` and `MarkChanged`: the render feature uploads the matrices of an instancing array only in a frame after they changed, and only for the visible meshes; code that writes the arrays in place calls `MarkChanged`, and matrices whose changes nobody counts are uploaded every frame |
 | Moved transforms reported | `feat/transforms-moved` | not proposed yet | `TransformProcessor.Moved`: the transforms whose world matrix changed in an update, compared only while something listens; the game's batches and replication look at what moved instead of every transform |
 | Indirect mesh draws | `delustra/meshdraw-indirect` | on [#1482](https://github.com/stride3d/stride/pull/1482) (tebjan) | `MeshDraw.IndirectArguments` and `IndirectArgumentsOffset`: the draw counts of a mesh come from a GPU buffer, which a compute pass writes; the caller puts the barrier before the draws |
 | Casts with a filter | `feat/bepu-cast-filter` | not proposed yet | `BepuSimulation.RayCast` and `SweepCast` take a filter that says for each collidable whether the cast sees it; the probe of the player's legs passes the own torso, what the player holds and light free bodies |
@@ -43,7 +41,7 @@ upstream, its row goes.
 
 ## The crafter builds
 
-Each build is a Stride custom build with the tag `crafter`, `4.6.2-crafter.<run>`, on the NuGet feed
+Each build is a Stride custom build with the tag `crafter`, `4.6.3-crafter.<run>`, on the NuGet feed
 <https://nuget.delustra.com/index.json>. Pack (Crafter) is started by hand. To see the builds in the launcher and the CLI:
 
 ```
