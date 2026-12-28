@@ -194,7 +194,7 @@ public class TestMeshDrawIndirect : GameTestBase
             for (int i = 0; i < 10; i++)
                 await game.Script.NextFrame();
 
-            var pixels = game.view.GetData<Color>(game.GraphicsContext.CommandList);
+            var pixels = game.view.ReadBack<Color>(game.GraphicsContext.CommandList).Wait();
             center = pixels[(Size / 2) * Size + Size / 2];
             game.Exit();
         });
