@@ -16,7 +16,8 @@ using System.Numerics;
 namespace Stride.Graphics.Tests;
 
 /// <summary>
-///   Mapping a Dynamic Buffer with <see cref="MapMode.WriteDiscard"/> leaves the draws recorded before it reading the old contents.
+///   Writing a <see cref="CpuAccess.Write"/> Buffer with <see cref="Buffer.SetData{TData}(CommandList, TData[], int)"/> gives it new
+///   memory: the draws recorded before keep reading the old contents.
 /// </summary>
 public class TestDynamicBufferDiscard : GraphicTestGameBase
 {
@@ -42,7 +43,7 @@ public class TestDynamicBufferDiscard : GraphicTestGameBase
             using var targetA = Texture.New2D(device, TargetSize, TargetSize, PixelFormat.R8G8B8A8_UNorm, TextureFlags.RenderTarget);
             using var targetB = Texture.New2D(device, TargetSize, TargetSize, PixelFormat.R8G8B8A8_UNorm, TextureFlags.RenderTarget);
             using var positionBuffer = Buffer.Vertex.New(device, Positions);
-            using var colorBuffer = Buffer.Vertex.New(device, 4 * sizeof(uint), GraphicsResourceUsage.Dynamic);
+            using var colorBuffer = Buffer.Vertex.New(device, 4 * sizeof(uint), CpuAccess.Write);
 
             using var drawer = new Drawer(game, targetA);
 
@@ -58,38 +59,6 @@ public class TestDynamicBufferDiscard : GraphicTestGameBase
     }
 
     [Fact]
-    public unsafe void NoOverwriteAfterDiscardWritesTheSameBuffer()
-    {
-        PerformTest(game =>
-        {
-            var device = game.GraphicsDevice;
-            var commandList = game.GraphicsContext.CommandList;
-
-            using var targetA = Texture.New2D(device, TargetSize, TargetSize, PixelFormat.R8G8B8A8_UNorm, TextureFlags.RenderTarget);
-            using var targetB = Texture.New2D(device, TargetSize, TargetSize, PixelFormat.R8G8B8A8_UNorm, TextureFlags.RenderTarget);
-            using var positionBuffer = Buffer.Vertex.New(device, Positions);
-            using var colorBuffer = Buffer.Vertex.New(device, 4 * sizeof(uint), GraphicsResourceUsage.Dynamic);
-
-            using var drawer = new Drawer(game, targetA);
-
-            // Discard and write the first color, then append the second one without discarding
-            var discarded = commandList.MapSubResource(colorBuffer, 0, MapMode.WriteDiscard);
-            ((Color*) discarded.DataBox.DataPointer)[0] = Color.Red;
-            commandList.UnmapSubResource(discarded);
-
-            var appended = commandList.MapSubResource(colorBuffer, 0, MapMode.WriteNoOverwrite);
-            ((Color*) appended.DataBox.DataPointer)[1] = Color.Lime;
-            commandList.UnmapSubResource(appended);
-
-            drawer.Draw(targetA, positionBuffer, colorBuffer, colorIndex: 0);
-            drawer.Draw(targetB, positionBuffer, colorBuffer, colorIndex: 1);
-
-            Assert.Equal(Color.Red, ReadColor(commandList, targetA));
-            Assert.Equal(Color.Lime, ReadColor(commandList, targetB));
-        });
-    }
-
-    [Fact]
     public void DiscardAfterBindingChangesWhatLaterDrawsRead()
     {
         PerformTest(game =>
@@ -99,7 +68,7 @@ public class TestDynamicBufferDiscard : GraphicTestGameBase
 
             using var target = Texture.New2D(device, TargetSize, TargetSize, PixelFormat.R8G8B8A8_UNorm, TextureFlags.RenderTarget);
             using var positionBuffer = Buffer.Vertex.New(device, Positions);
-            using var colorBuffer = Buffer.Vertex.New(device, 4 * sizeof(uint), GraphicsResourceUsage.Dynamic);
+            using var colorBuffer = Buffer.Vertex.New(device, 4 * sizeof(uint), CpuAccess.Write);
 
             using var drawer = new Drawer(game, target);
 
@@ -126,7 +95,7 @@ public class TestDynamicBufferDiscard : GraphicTestGameBase
 
             using var target = Texture.New2D(device, TargetSize, TargetSize, PixelFormat.R8G8B8A8_UNorm, TextureFlags.RenderTarget);
             using var positionBuffer = Buffer.Vertex.New(device, Positions);
-            using var colorBuffer = Buffer.Vertex.New(device, 4 * sizeof(uint), GraphicsResourceUsage.Dynamic);
+            using var colorBuffer = Buffer.Vertex.New(device, 4 * sizeof(uint), CpuAccess.Write);
 
             using var drawer = new Drawer(game, target, HighSlot);
 
@@ -148,9 +117,9 @@ public class TestDynamicBufferDiscard : GraphicTestGameBase
             var device = game.GraphicsDevice;
             Skip.IfNot(GraphicsDevice.Platform is GraphicsPlatform.Vulkan or GraphicsPlatform.Direct3D12, "Only these track the bound buffers.");
 
-            using var vertexBuffer = Buffer.Vertex.New(device, 4 * sizeof(uint), GraphicsResourceUsage.Dynamic);
-            using var indexBuffer = Buffer.Index.New(device, 4 * sizeof(ushort), GraphicsResourceUsage.Dynamic);
-            using var colorBuffer = Buffer.Constant.New(device, 4 * sizeof(float), GraphicsResourceUsage.Dynamic);
+            using var vertexBuffer = Buffer.Vertex.New(device, 4 * sizeof(uint), CpuAccess.Write);
+            using var indexBuffer = Buffer.Index.New(device, 4 * sizeof(ushort), CpuAccess.Write);
+            using var colorBuffer = Buffer.Constant.New(device, 4 * sizeof(float), CpuAccess.Write);
             using var target = Texture.New2D(device, TargetSize, TargetSize, PixelFormat.R8G8B8A8_UNorm, TextureFlags.RenderTarget);
             using var commandList = CommandList.New(device);
 
@@ -189,7 +158,7 @@ public class TestDynamicBufferDiscard : GraphicTestGameBase
             using var target = Texture.New2D(device, TargetSize, TargetSize, PixelFormat.R8G8B8A8_UNorm, TextureFlags.RenderTarget);
             using var positionBuffer = Buffer.Vertex.New(device, Positions);
             using var colorBuffer = Buffer.Vertex.New(device, [Color.Lime]);
-            using var indexBuffer = Buffer.Index.New(device, 4 * sizeof(ushort), GraphicsResourceUsage.Dynamic);
+            using var indexBuffer = Buffer.Index.New(device, 4 * sizeof(ushort), CpuAccess.Write);
 
             using var drawer = new Drawer(game, target);
 
@@ -237,10 +206,10 @@ public class TestDynamicBufferDiscard : GraphicTestGameBase
             var commandList = game.GraphicsContext.CommandList;
 
             using var target = Texture.New2D(device, TargetSize, TargetSize, PixelFormat.R8G8B8A8_UNorm, TextureFlags.RenderTarget);
-            using var colorBuffer = Buffer.Constant.New(device, 4 * sizeof(float), GraphicsResourceUsage.Dynamic);
+            using var colorBuffer = Buffer.Constant.New(device, 4 * sizeof(float), CpuAccess.Write);
 
             using var colorView = readView
-                ? Buffer.Raw.New(device, 4 * sizeof(float), BufferFlags.ShaderResource, GraphicsResourceUsage.Dynamic)
+                ? Buffer.Raw.New(device, 4 * sizeof(float), BufferFlags.ShaderResource, CpuAccess.Write)
                 : null;
 
             var effectName = readView ? "SimpleBufferEffect" : "SimpleEffect";
@@ -334,7 +303,7 @@ public class TestDynamicBufferDiscard : GraphicTestGameBase
 
     private static Color ReadColor(CommandList commandList, Texture target)
     {
-        var pixels = target.GetData<Color>(commandList);
+        var pixels = target.ReadBack<Color>(commandList).Wait();
         foreach (var pixel in pixels)
         {
             Assert.Equal(pixels[0], pixel);

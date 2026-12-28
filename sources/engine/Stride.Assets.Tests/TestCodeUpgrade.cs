@@ -465,6 +465,317 @@ public class TestCodeUpgrade
         Assert.Contains("t.Fill(other: \"x\")", result);
     }
 
+    [Fact]
+    public async Task ArgumentRemoveDropsThePositionalOrNamedArgumentOfAMethod()
+    {
+        // The 4.6.3 shape: BufferPool.New lost its allocator, which it ignored.
+        var source = """
+            namespace TestNs
+            {
+                class Allocator { }
+                class Device { }
+                class Pool
+                {
+                    public static Pool New(Allocator allocator, Device device, int size) => new();
+                    public static Pool New(Device device) => new();
+                }
+                class Other
+                {
+                    public static Other New(Allocator allocator, Device device, int size) => new();
+                }
+                class Usage
+                {
+                    Pool A(Allocator a, Device d) => Pool.New(a, d, 1024);
+                    Pool B(Allocator a, Device d) => Pool.New(device: d, size: 1024, allocator: a);
+                    Pool C(Device d) => Pool.New(d);
+                    Other D(Allocator a, Device d) => Other.New(a, d, 1024);
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, Rewrite(ArgumentRemove("TestNs.Pool", "New", "allocator")));
+
+        Assert.Contains("Pool.New(d, 1024)", result);
+        Assert.Contains("Pool.New(device: d, size: 1024)", result);
+        // The overload without the parameter and the unrelated same-shaped method are untouched.
+        Assert.Contains("Pool.New(d);", result);
+        Assert.Contains("Other.New(a, d, 1024)", result);
+    }
+
+    // The 4.6.3 shape: the blocking reads of Buffer and Texture became ReadBack and Wait. The stubs have both, so that a
+    // result compiles.
+    private const string ReadBackSource = """
+        namespace TestNs
+        {
+            using System;
+            using System.IO;
+
+            public class CommandList { }
+            public enum ImageFileType { Png }
+            public enum TexturePlane { Depth, Stencil }
+            public struct Vector { public float X; }
+            public class Image : IDisposable { public void Save(Stream imageStream, ImageFileType fileType) { } public void Dispose() { } }
+            public readonly struct PendingReadback<T> { public int Length => 0; public bool IsCompleted => true; public bool TryGetData(Span<T> destination) => true; public T[] Wait() => null; public void Wait(Span<T> destination) { } }
+            public readonly struct PendingImageReadback { public bool IsCompleted => true; public Image Wait() => null; }
+            public class Buffer
+            {
+                public T[] GetData<T>(CommandList commandList) where T : unmanaged => null;
+                public void GetData<T>(CommandList commandList, T[] toData) where T : unmanaged { }
+                public void GetData<T>(CommandList commandList, Span<T> toData) where T : unmanaged { }
+                public void GetData<T>(CommandList commandList, ref T toData) where T : unmanaged { }
+                public void GetData<T>(CommandList commandList, Buffer stagingBuffer, T[] toData) where T : unmanaged { }
+                public PendingReadback<T> ReadBack<T>(CommandList commandList) where T : unmanaged => default;
+                public PendingReadback<T> ReadBack<T>(CommandList commandList, int offset, int count) where T : unmanaged => default;
+            }
+            public class Buffer<T> : Buffer where T : unmanaged
+            {
+                public T[] GetData(CommandList commandList) => null;
+            }
+            public partial class Texture
+            {
+                public PendingReadback<T> ReadBack<T>(CommandList commandList, int arrayIndex = 0, int mipLevel = 0, TexturePlane? plane = null) where T : unmanaged => default;
+                public PendingImageReadback ReadBackImage(CommandList commandList) => default;
+            }
+        }
+
+        """;
+
+    private static readonly CodeStep ReadBackUpgrade = Rewrite("Read back",
+        GetDataToReadBack("TestNs.Buffer", withRange: true),
+        GetDataToReadBack("TestNs.Buffer`1"),
+        GetDataToReadBack("TestNs.Texture"),
+        ImageReadsToReadBackImage("TestNs.Texture"));
+
+    [Fact]
+    public async Task GetDataToReadBackMovesTheBlockingReadsOfMaster()
+    {
+        var source = ReadBackSource + """
+            namespace TestNs
+            {
+                using System.IO;
+
+                public partial class Texture
+                {
+                    public T[] GetData<T>(CommandList commandList, int arrayIndex = 0, int mipLevel = 0) where T : unmanaged => null;
+                    public bool GetData<T>(CommandList commandList, T[] toData, int arrayIndex = 0, int mipLevel = 0, bool doNotWait = false) where T : unmanaged => true;
+                    public bool GetData<T>(CommandList commandList, Texture stagingTexture, T[] toData, int arrayIndex = 0, int mipLevel = 0, bool doNotWait = false) where T : unmanaged => true;
+                    public Image GetDataAsImage(CommandList commandList) => null;
+                    public Image GetDataAsImage(CommandList commandList, Texture stagingTexture) => null;
+                    public void Save(CommandList commandList, Stream stream, ImageFileType fileType) { }
+                    public void Save(CommandList commandList, Stream stream, Texture stagingTexture, ImageFileType fileType) { }
+                }
+            }
+
+            namespace UserNs
+            {
+                using System.IO;
+                using TestNs;
+
+                class Holder { public int[] Data; }
+
+                class Usage
+                {
+                    int[] A(Buffer b, CommandList c) => b.GetData<int>(c);
+                    void B(Buffer b, CommandList c, int[] data) => b.GetData(c, data);
+                    void C(Buffer b, CommandList c, Holder h) { b.GetData(c, h.Data); }
+                    void E(Buffer b, CommandList c, ref Vector v) { b.GetData(c, ref v); }
+                    void F(Buffer b, CommandList c, int[] data) => b.GetData(toData: data, commandList: c);
+                    int[] G(Buffer<int> b, CommandList c) => b?.GetData(c);
+                    float[] H(Texture t, CommandList c) => t.GetData<float>(c, 1, mipLevel: 2);
+                    void I(Texture t, CommandList c, float[] d) { t.GetData(c, d, 1, 2, false); }
+                    void J(Texture t, CommandList c, float[] d) => t.GetData(c, mipLevel: 1, toData: d, doNotWait: false);
+                    Image K(Texture t, CommandList c) => t.GetDataAsImage(c);
+                    void L(Texture t, CommandList c, Stream s) { t.Save(c, s, ImageFileType.Png); }
+                    void M(Texture t, CommandList c, Stream s, object image) { t.Save(fileType: ImageFileType.Png, stream: s, commandList: c); }
+                    T[] N<T>(Buffer b, CommandList c) where T : unmanaged => b.GetData<T>(c);
+                    void O(Texture t, Buffer<float> o, CommandList c) => t.GetData(c, o.GetData(c));
+                    void P(Buffer b, CommandList c, int[] data)
+                    {
+                        // Read the counts
+                        b.GetData(c, data); // all of them
+                    }
+                    void Q(Texture t, CommandList c, float[] d)
+                    {
+                        t.GetData(c,
+                            d,
+                            1);
+                    }
+
+                    // Left as they are
+                    bool R(Texture t, CommandList c, float[] d) => t.GetData(c, d);
+                    void S(Texture t, CommandList c, float[] d) { t.GetData(c, d, doNotWait: true); }
+                    void T2(Texture t, CommandList c, float[] d, bool w) { t.GetData(c, d, 0, 0, w); }
+                    void U(Texture t, Texture staging, CommandList c, float[] d) { t.GetData(c, staging, d); }
+                    Image V(Texture t, Texture staging, CommandList c) => t.GetDataAsImage(c, staging);
+                    void W(Buffer b, Buffer staging, CommandList c, int[] d) { b.GetData(c, staging, d); }
+                    System.Func<CommandList, int[]> X(Buffer<int> b) => b.GetData;
+                    void Y(Texture t, CommandList c, Stream s) => t.Save(c, s, ImageFileType.Png);
+                    void Z(Buffer<Vector> b, CommandList c, ref Vector v) { b?.GetData(c, ref v); }
+                    void D(Buffer b, CommandList c) => b.GetData(c, new int[4]);
+                    void E2(Buffer b, CommandList c, Vector[] v) => b.GetData(c, ref v[0]);
+                    void E3(Buffer b, Buffer<int> o, CommandList c) => b.GetData(c, o.GetData(c));
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, ReadBackUpgrade);
+
+        Assert.Contains("int[] A(Buffer b, CommandList c) => b.ReadBack<int>(c).Wait();", result);
+        // A Buffer read as many elements as the destination holds
+        Assert.Contains("void B(Buffer b, CommandList c, int[] data) => b.ReadBack<int>(c, 0, data.Length).Wait(data);", result);
+        Assert.Contains("{ b.ReadBack<int>(c, 0, h.Data.Length).Wait(h.Data); }", result);
+        Assert.Contains("{ v = b.ReadBack<Vector>(c, 0, 1).Wait()[0]; }", result);
+        Assert.Contains("void F(Buffer b, CommandList c, int[] data) => b.ReadBack<int>(commandList: c, 0, data.Length).Wait(data);", result);
+        Assert.Contains("int[] G(Buffer<int> b, CommandList c) => b?.ReadBack<int>(c).Wait();", result);
+        Assert.Contains("float[] H(Texture t, CommandList c) => t.ReadBack<float>(c, 1, mipLevel: 2).Wait();", result);
+        // doNotWait: false goes
+        Assert.Contains("{ t.ReadBack<float>(c, 1, 2).Wait(d); }", result);
+        Assert.Contains("void J(Texture t, CommandList c, float[] d) => t.ReadBack<float>(c, mipLevel: 1).Wait(d);", result);
+        Assert.Contains("Image K(Texture t, CommandList c) => t.ReadBackImage(c).Wait();", result);
+        // Save disposed its image
+        Assert.Contains("{ using (var image = t.ReadBackImage(c).Wait()) image.Save(s, ImageFileType.Png); }", result);
+        Assert.Contains("{ using (var image1 = t.ReadBackImage(commandList: c).Wait()) image1.Save(s, ImageFileType.Png); }", result);
+        Assert.Contains("T[] N<T>(Buffer b, CommandList c) where T : unmanaged => b.ReadBack<T>(c).Wait();", result);
+        Assert.Contains("void O(Texture t, Buffer<float> o, CommandList c) => t.ReadBack<float>(c).Wait(o.ReadBack<float>(c).Wait());", result);
+        Assert.Contains("""
+                        // Read the counts
+                        b.ReadBack<int>(c, 0, data.Length).Wait(data); // all of them
+            """, result);
+        Assert.Contains("""
+                        t.ReadBack<float>(c,
+                            1).Wait(d);
+            """, result);
+
+        // A used result, another doNotWait, a staging resource, a method group, a Save that is no statement, a ref through ?.,
+        // a Buffer destination that the count would evaluate twice, and a ref that is no statement
+        Assert.Contains("bool R(Texture t, CommandList c, float[] d) => t.GetData(c, d);", result);
+        Assert.Contains("{ t.GetData(c, d, doNotWait: true); }", result);
+        Assert.Contains("{ t.GetData(c, d, 0, 0, w); }", result);
+        Assert.Contains("{ t.GetData(c, staging, d); }", result);
+        Assert.Contains("=> t.GetDataAsImage(c, staging);", result);
+        Assert.Contains("{ b.GetData(c, staging, d); }", result);
+        Assert.Contains("System.Func<CommandList, int[]> X(Buffer<int> b) => b.GetData;", result);
+        Assert.Contains("void Y(Texture t, CommandList c, Stream s) => t.Save(c, s, ImageFileType.Png);", result);
+        Assert.Contains("{ b?.GetData(c, ref v); }", result);
+        Assert.Contains("void D(Buffer b, CommandList c) => b.GetData(c, new int[4]);", result);
+        Assert.Contains("void E2(Buffer b, CommandList c, Vector[] v) => b.GetData(c, ref v[0]);", result);
+        Assert.Contains("void E3(Buffer b, Buffer<int> o, CommandList c) => b.GetData(c, o.ReadBack<int>(c).Wait());", result);
+        AssertCompiles(result);
+    }
+
+    [Fact]
+    public async Task GetDataToReadBackMovesTheBlockingReadsOfThePlanes()
+    {
+        // The shape before the reads went: GetData of a Texture took a plane and a span, and returned nothing
+        var source = ReadBackSource + """
+            namespace TestNs
+            {
+                using System;
+
+                public partial class Texture
+                {
+                    public T[] GetData<T>(CommandList commandList, int arrayIndex = 0, int mipLevel = 0, TexturePlane? plane = null) where T : unmanaged => null;
+                    public void GetData<T>(CommandList commandList, T[] toData, int arrayIndex = 0, int mipLevel = 0, TexturePlane? plane = null) where T : unmanaged { }
+                    public void GetData<T>(CommandList commandList, Span<T> toData, int arrayIndex = 0, int mipLevel = 0, TexturePlane? plane = null) where T : unmanaged { }
+                }
+            }
+
+            namespace UserNs
+            {
+                using TestNs;
+
+                class Usage
+                {
+                    float[] A(Texture t, CommandList c) => t.GetData<float>(c, plane: TexturePlane.Depth);
+                    void B(Texture t, CommandList c, float[] d) => t.GetData(c, new System.Span<float>(d), 1, 2, TexturePlane.Stencil);
+                    void C(Buffer b, CommandList c, System.Span<int> span) => b.GetData(c, span);
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, ReadBackUpgrade);
+
+        Assert.Contains("float[] A(Texture t, CommandList c) => t.ReadBack<float>(c, plane: TexturePlane.Depth).Wait();", result);
+        Assert.Contains("void B(Texture t, CommandList c, float[] d) => t.ReadBack<float>(c, 1, 2, TexturePlane.Stencil).Wait(new System.Span<float>(d));", result);
+        Assert.Contains("void C(Buffer b, CommandList c, System.Span<int> span) => b.ReadBack<int>(c, 0, span.Length).Wait(span);", result);
+        AssertCompiles(result);
+    }
+
+    [Fact]
+    public async Task ImageReadbackLosesItsBlockingMembers()
+    {
+        // The 4.6.3 shape: ImageReadback no longer blocks, IsResultAvailable became IsReady
+        var source = """
+            namespace TestNs
+            {
+                public class ImageReadback<T>
+                {
+                    public bool IsResultAvailable { get; }
+                    public bool IsReady => true;
+                    public bool ForceGetLatestBlocking { get; set; }
+                    public T[] Result => null;
+                }
+            }
+
+            namespace UserNs
+            {
+                using TestNs;
+
+                class Usage
+                {
+                    bool A(ImageReadback<float> r) => r.IsResultAvailable;
+                    void B(ImageReadback<float> r) { r.ForceGetLatestBlocking = true; }
+                    ImageReadback<float> C() => new ImageReadback<float> { ForceGetLatestBlocking = true };
+                    float[] D(ImageReadback<float> r) => r.Result;
+                    bool E(ImageReadback<float> r) => r.ForceGetLatestBlocking;
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, Rewrite("ImageReadback",
+            MemberRename("TestNs.ImageReadback`1", "IsResultAvailable", "IsReady"),
+            AssignmentRemove("TestNs.ImageReadback`1", "ForceGetLatestBlocking")));
+
+        Assert.Contains("bool A(ImageReadback<float> r) => r.IsReady;", result);
+        Assert.DoesNotContain("ForceGetLatestBlocking = true", result);
+        Assert.Contains("float[] D(ImageReadback<float> r) => r.Result;", result);
+        // A read stays, for the compile error
+        Assert.Contains("bool E(ImageReadback<float> r) => r.ForceGetLatestBlocking;", result);
+        AssertCompiles(result);
+    }
+
+    [Fact]
+    public async Task ArgumentRemoveDropsTheArgumentOfAConstructor()
+    {
+        // The 4.6.3 shape: the ResourceGroupAllocator constructor lost its allocator.
+        var source = """
+            namespace TestNs
+            {
+                class Allocator { }
+                class CommandList { }
+                class Target
+                {
+                    public Target(Allocator allocator, CommandList commandList) { }
+                }
+                class Derived : Target
+                {
+                    public Derived(Allocator a, CommandList c) : base(a, c) { }
+                }
+                class Usage
+                {
+                    Target A(Allocator a, CommandList c) => new Target(a, c);
+                    Target B(Allocator a, CommandList c) => new(a, c);
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, Rewrite(ArgumentRemove("TestNs.Target", ".ctor", "allocator")));
+
+        Assert.Contains("new Target(c)", result);
+        Assert.Contains("new(c)", result);
+        Assert.Contains(": base(c)", result);
+    }
+
     [Theory]
     [InlineData(DocumentationMode.Parse)]
     [InlineData(DocumentationMode.None)]
@@ -1111,6 +1422,303 @@ public class TestCodeUpgrade
     }
 
     [Fact]
+    public async Task TypeRenameRenamesEveryReferenceOfTheType()
+    {
+        var source = """
+            using static TestNs.Old;
+            using Alias = TestNs.Old;
+
+            namespace TestNs
+            {
+                enum Old { A, B }
+                enum New { A, B }
+                class Generic<T> { }
+                class OldAttribute : System.Attribute { }
+                class NewAttribute : System.Attribute { }
+            }
+            namespace UserNs
+            {
+                using TestNs;
+
+                /// <summary>Takes an <see cref="Old"/>.</summary>
+                [Old]
+                class Usage
+                {
+                    Old field = Old.A;
+                    TestNs.Old A(Old value) => (Old)value;
+                    Generic<Old> B() => new Generic<Old>();
+                    System.Type C() => typeof(Old);
+                    string D() => nameof(Old);
+                    Alias F() => Alias.A;
+                    object G() => (Old)1;
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, DocumentationMode.None, Rewrite(TypeRename("TestNs.Old", "New"), TypeRename("TestNs.OldAttribute", "NewAttribute")));
+
+        Assert.Contains("using static TestNs.New;", result);
+        Assert.Contains("using Alias = TestNs.New;", result);
+        Assert.Contains("""/// <summary>Takes an <see cref="New"/>.</summary>""", result);
+        Assert.Contains("[New]", result);
+        Assert.Contains("New field = New.A;", result);
+        Assert.Contains("TestNs.New A(New value) => (New)value;", result);
+        Assert.Contains("Generic<New> B() => new Generic<New>();", result);
+        Assert.Contains("typeof(New)", result);
+        Assert.Contains("nameof(New)", result);
+        // An alias keeps its name
+        Assert.Contains("Alias F() => Alias.A;", result);
+        // A number cast to the enum stays, as the values of the new enum may differ
+        Assert.Contains("object G() => (Old)1;", result);
+        AssertCompiles(result);
+    }
+
+    // The 4.6.3 shape: GraphicsResourceUsage became CpuAccess, Default and Immutable both None
+    private const string EnumMergeSource = """
+        namespace TestNs
+        {
+            public enum OldUsage { Default, Immutable, Dynamic, Staging }
+            public enum CpuAccess { None, Write, Read }
+            public class Description { public OldUsage Usage; }
+        }
+
+        """;
+
+    private static readonly CodeStep EnumMergeUpgrade = Rewrite(
+        TypeRename("TestNs.OldUsage", "CpuAccess"),
+        EnumMemberRename("TestNs.OldUsage", "Default", "None"),
+        EnumMemberRename("TestNs.OldUsage", "Dynamic", "Write"),
+        EnumMemberRename("TestNs.OldUsage", "Staging", "Read"),
+        MemberRename("TestNs.Description", "Usage", "CpuAccess", leaveNumericUses: true),
+        EnumMemberRename("TestNs.OldUsage", "Immutable", "None", mergedWith: "Default"));
+
+    [Fact]
+    public async Task EnumMemberRenameComposesWithTypeRenameAndLeavesNumericUses()
+    {
+        var source = EnumMergeSource + """
+            namespace UserNs
+            {
+                using TestNs;
+                using static TestNs.OldUsage;
+
+                class User
+                {
+                    OldUsage A() => OldUsage.Dynamic;
+                    OldUsage B() => Staging;
+                    bool C(OldUsage u) => u == OldUsage.Default;
+                    string D() => nameof(OldUsage.Dynamic);
+                    void E(Description d) => d.Usage = OldUsage.Staging;
+                    int F() => (int)OldUsage.Dynamic;
+                    bool G(OldUsage u) => u >= OldUsage.Dynamic;
+                    int H(Description d) => (int)d.Usage;
+                    bool I(Description d) => d.Usage is > OldUsage.Default;
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, EnumMergeUpgrade);
+
+        Assert.Contains("using static TestNs.CpuAccess;", result);
+        Assert.Contains("CpuAccess A() => CpuAccess.Write;", result);
+        Assert.Contains("CpuAccess B() => Read;", result);
+        Assert.Contains("bool C(CpuAccess u) => u == CpuAccess.None;", result);
+        Assert.Contains("nameof(CpuAccess.Write)", result);
+        Assert.Contains("void E(Description d) => d.CpuAccess = CpuAccess.Read;", result);
+        // Uses as numbers stay, so that they don't compile
+        Assert.Contains("int F() => (int)CpuAccess.Dynamic;", result);
+        Assert.Contains("bool G(CpuAccess u) => u >= CpuAccess.Dynamic;", result);
+        Assert.Contains("int H(Description d) => (int)d.Usage;", result);
+        Assert.Contains("bool I(Description d) => d.CpuAccess is > CpuAccess.Default;", result);
+    }
+
+    [Fact]
+    public async Task EnumValueRemoveDropsTheValuesThatGoToAType()
+    {
+        // The 4.6.3 shape: a Texture has no CpuAccess any more, and its usage was Default, Immutable or Dynamic
+        var source = EnumMergeSource + """
+            namespace TestNs
+            {
+                public class Texture { public static Texture New(int size, OldUsage usage = OldUsage.Default) => null; public OldUsage Usage { get; set; } }
+                public class Buffer { public static Buffer New(OldUsage usage) => null; }
+            }
+
+            namespace UserNs
+            {
+                using TestNs;
+
+                class User
+                {
+                    Texture A() => Texture.New(4, OldUsage.Dynamic);
+                    Texture B() => Texture.New(4, usage: OldUsage.Default);
+                    Texture C(bool b) => Texture.New(4, b ? OldUsage.Default : OldUsage.Staging);
+                    void D(Texture t) { t.Usage = OldUsage.Immutable; }
+                    Texture E() => new Texture { Usage = OldUsage.Default };
+                    Texture F() => Texture.New(4, OldUsage.Staging);
+                    Buffer G() => Buffer.New(OldUsage.Dynamic);
+                }
+            }
+            """;
+        var upgrade = Rewrite(
+            TypeRename("TestNs.OldUsage", "CpuAccess"),
+            EnumMemberRename("TestNs.OldUsage", "Dynamic", "Write"),
+            EnumMemberRename("TestNs.OldUsage", "Staging", "Read"),
+            EnumValueRemove("TestNs.OldUsage", ["Default", "Immutable", "Dynamic"], ["TestNs.Texture"]));
+
+        var result = await ApplyAsync(source, upgrade);
+
+        Assert.Contains("Texture A() => Texture.New(4);", result);
+        Assert.Contains("Texture B() => Texture.New(4);", result);
+        Assert.DoesNotContain("t.Usage", result);
+        Assert.DoesNotContain("Usage = CpuAccess", result);
+        // Left for the compile error
+        Assert.Contains("Texture.New(4, b ? CpuAccess.Default : CpuAccess.Read)", result);
+        Assert.Contains("Texture F() => Texture.New(4, CpuAccess.Read);", result);
+        Assert.Contains("Buffer G() => Buffer.New(CpuAccess.Write);", result);
+    }
+
+    [Fact]
+    public async Task EnumMemberRenameMergesAMemberOnlyWhereItIsCertain()
+    {
+        var source = EnumMergeSource + """
+            namespace UserNs
+            {
+                using TestNs;
+                /// <summary>Not for <see cref="OldUsage.Immutable"/>, but for <see cref="OldUsage.Dynamic"/>.</summary>
+                class User
+                {
+                    OldUsage A() => OldUsage.Immutable;
+                    void B(OldUsage u = OldUsage.Immutable) { }
+                    void C(bool b) => B(b ? OldUsage.Immutable : OldUsage.Dynamic);
+                    Description D() => new Description { Usage = OldUsage.Immutable };
+                    bool E(OldUsage u) => u is OldUsage.Default or OldUsage.Immutable;
+                    bool F(OldUsage u) => u == OldUsage.Immutable;
+                    bool G(object o) => Equals(o, OldUsage.Immutable);
+                    int H(OldUsage u)
+                    {
+                        switch (u)
+                        {
+                            case OldUsage.Default:
+                            case OldUsage.Immutable:
+                                return 0;
+                            case OldUsage.Dynamic:
+                                return 1;
+                            default:
+                                return 2;
+                        }
+                    }
+                    int I(OldUsage u)
+                    {
+                        switch (u)
+                        {
+                            case OldUsage.Default:
+                                return 0;
+                            case OldUsage.Immutable:
+                                return 0;
+                            default:
+                                return 2;
+                        }
+                    }
+                    int J(OldUsage u)
+                    {
+                        switch (u)
+                        {
+                            case OldUsage.Default:
+                                return 0;
+                            case OldUsage.Immutable:
+                                return 1;
+                            default:
+                                return 2;
+                        }
+                    }
+                    int K(OldUsage u) => u switch
+                    {
+                        OldUsage.Default => 0,
+                        OldUsage.Immutable => 0,
+                        _ => 2,
+                    };
+                    int L(OldUsage u) => u switch
+                    {
+                        OldUsage.Default => 0,
+                        OldUsage.Immutable => 1,
+                        _ => 2,
+                    };
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, EnumMergeUpgrade);
+        var squashed = string.Concat(result.Where(x => !char.IsWhiteSpace(x)));
+
+        // Values
+        Assert.Contains("CpuAccess A() => CpuAccess.None;", result);
+        Assert.Contains("void B(CpuAccess u = CpuAccess.None) { }", result);
+        Assert.Contains("B(b ? CpuAccess.None : CpuAccess.Write);", result);
+        Assert.Contains("new Description { CpuAccess = CpuAccess.None };", result);
+        // Tests the merged member does as well
+        Assert.Contains("bool E(CpuAccess u) => u is CpuAccess.None;", result);
+        Assert.Contains("caseCpuAccess.None:return0;caseCpuAccess.Write:return1;", squashed);
+        Assert.Contains("caseCpuAccess.None:return0;default:return2;", squashed);
+        Assert.Contains("CpuAccess.None=>0,_=>2,", squashed);
+        // Tests of the member alone stay, so that they don't compile
+        Assert.Contains("bool F(CpuAccess u) => u == CpuAccess.Immutable;", result);
+        Assert.Contains("Equals(o, CpuAccess.Immutable)", result);
+        Assert.Contains("caseCpuAccess.None:return0;caseCpuAccess.Immutable:return1;", squashed);
+        Assert.Contains("CpuAccess.None=>0,CpuAccess.Immutable=>1,", squashed);
+        Assert.Contains("""/// <summary>Not for <see cref="CpuAccess.Immutable"/>, but for <see cref="CpuAccess.Write"/>.</summary>""", result);
+        // The removed labels and arms leave their lines
+        Assert.DoesNotContain(result.Split("namespace UserNs")[1].Split('\n').Skip(1), line => line.Trim().Length == 0);
+        Assert.Equal(5, result.Split("namespace UserNs")[1].Split("Immutable").Length - 1);
+    }
+
+    // A library loaded in two configurations has its files in both projects: a reference in a project that uses the second may come
+    // with the symbol of the first, while the document binds the enum of the second
+    [Fact]
+    public async Task EnumMemberRenameMergesInAProjectThatUsesAnotherConfigurationOfTheLibrary()
+    {
+        var user = """
+            namespace UserNs
+            {
+                using TestNs;
+                class User
+                {
+                    void B(OldUsage u) { }
+                    void C() => B(OldUsage.Immutable);
+                    object D() => (OldUsage)1;
+                    object E(OldUsage u) => (OldUsage)u;
+                }
+            }
+            """;
+
+        using var workspace = new AdhocWorkspace();
+        var solution = workspace.CurrentSolution;
+        var libraryPath = Path.Combine(Path.GetTempPath(), "Library.cs");
+        var first = AddProject("Library.First", libraryPath, EnumMergeSource);
+        var second = AddProject("Library.Second", libraryPath, EnumMergeSource);
+        var userDocument = AddProject("User", Path.Combine(Path.GetTempPath(), "User.cs"), user);
+        solution = solution.AddProjectReference(userDocument.ProjectId, new Microsoft.CodeAnalysis.ProjectReference(second.ProjectId));
+        solution = RoslynCodeUpgradeRunner.ParseDocumentationComments(solution);
+
+        solution = await EnumMergeUpgrade.Upgrade(solution, [first.ProjectId, second.ProjectId, userDocument.ProjectId], CancellationToken.None);
+        var result = (await solution.GetDocument(userDocument)!.GetTextAsync()).ToString();
+
+        Assert.Contains("void C() => B(CpuAccess.None);", result);
+        Assert.Contains("object D() => (OldUsage)1;", result);
+        Assert.Contains("object E(CpuAccess u) => (CpuAccess)u;", result);
+
+        DocumentId AddProject(string name, string filePath, string source)
+        {
+            var projectId = ProjectId.CreateNewId();
+            solution = solution.AddProject(ProjectInfo.Create(projectId, VersionStamp.Create(), name, name, LanguageNames.CSharp)
+                .WithMetadataReferences(FrameworkReferences())
+                .WithCompilationOptions(new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+                .WithParseOptions(new CSharpParseOptions(LanguageVersion.Preview, DocumentationMode.Parse)));
+            var documentId = DocumentId.CreateNewId(projectId);
+            solution = solution.AddDocument(documentId, Path.GetFileName(filePath), SourceText.From(source), filePath: filePath);
+            return documentId;
+        }
+    }
+
+    [Fact]
     public async Task PropertyAndMethodSwapsKeepDocumentationReferences()
     {
         // A cref names a property and a method the same way, without the parameter list a method may have
@@ -1176,6 +1784,46 @@ public class TestCodeUpgrade
         Assert.Contains("Target.Current();", result);
         // The unrelated same-named method is untouched.
         Assert.Contains("o.ResetQueryPool(p)", result);
+        AssertCompiles(result);
+    }
+
+    [Fact]
+    public async Task FluentCallRemoveDropsACallWhoseReceiverIsAPropertyChain()
+    {
+        // The 4.6.3 shape: ResourceGroupAllocator.Flush did nothing and went.
+        var source = """
+            namespace TestNs
+            {
+                class Allocator
+                {
+                    public void Flush() { }
+                }
+                class QueryManager
+                {
+                    public void Flush() { }
+                }
+                class Context
+                {
+                    public Allocator ResourceGroupAllocator { get; } = new();
+                    public QueryManager QueryManager { get; } = new();
+                }
+                class Usage
+                {
+                    void A(Context context)
+                    {
+                        context.ResourceGroupAllocator.Flush();
+                        context.QueryManager.Flush();
+                    }
+                }
+            }
+            """;
+
+        var result = await ApplyAsync(source, Rewrite(FluentCallRemove("TestNs.Allocator", "Flush")));
+
+        Assert.DoesNotContain("ResourceGroupAllocator.Flush", result);
+        Assert.DoesNotContain("context.ResourceGroupAllocator;", result);
+        // The same-named method of another type is untouched.
+        Assert.Contains("context.QueryManager.Flush();", result);
         AssertCompiles(result);
     }
 
@@ -2111,6 +2759,8 @@ public class TestCodeUpgrade
     public void EachFactoryNamesWhatItsReferencesHave()
     {
         Assert.Equal(["Old"], Rewrite(MemberRename("TestNs.Target", "Old", "New")).Names);
+        Assert.Equal(["Dynamic"], Rewrite(EnumMemberRename("TestNs.Usage", "Dynamic", "Write", mergedWith: "None")).Names);
+        Assert.Equal(["Staging", "Dynamic"], Rewrite(EnumValueRemove("TestNs.Usage", ["Staging", "Dynamic"], ["TestNs.Texture"])).Names);
         Assert.Equal(["IsSRgb"], Rewrite(MethodToProperty("TestNs.Target", "IsSRgb")).Names);
         Assert.Equal(["Free"], Rewrite(StaticMemberMove("TestNs.Utilities", "Free", "TestNs.MemoryUtilities")).Names);
         // A constructor isn't named where it is called, the parameter of a named argument is
