@@ -7,6 +7,7 @@ on:
       - 'master-*'
     paths:
       - '.github/workflows/**'
+      - '.github/actions/**'
       - 'build/**'
       - 'deps/**'
       - 'sources/**'
@@ -39,7 +40,7 @@ on:
         description: Run macOS jobs
         type: boolean
         default: true
-  # A pass on a newer .NET SDK (test-next-sdk.yml), without the iOS, Android and macOS jobs, which need the SDK's own
+  # A pass on a newer .NET SDK (test-next-sdk.yml), without the iOS, Android, MAUI and macOS jobs, which need the SDK's own
   # workloads, without the shader corpus, whose results are cached per commit, and without coverage, which only CI's own
   # runs report
   workflow_call:
@@ -121,6 +122,13 @@ jobs:
     uses: ./.github/workflows/build-android.yml
     with:
       build-type: Release
+
+  MAUI-Embedding:
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.maui == 'true' && (github.event_name != 'workflow_dispatch' || inputs.android || inputs.ios) && !inputs.sdk
+    uses: ./.github/workflows/build-maui.yml
+    with:
+      build-type: Debug
 
   Linux-Runtime:
     needs: changes
@@ -472,6 +480,15 @@ jobs:
       build-type: Debug
       coverage: ${{ !inputs.sdk }}
 
+  # The Avalonia Game Studio, headless on Windows, Linux and macOS; pull requests run it with the same label as the WPF one
+  GameStudio-Avalonia-Screenshots:
+    needs: changes
+    if: github.event_name == 'push' || inputs.sdk
+    uses: ./.github/workflows/test-gamestudio-avalonia-screenshots.yml
+    with:
+      sdk: ${{ inputs.sdk }}
+      build-type: Debug
+
   # Cross-platform (Avalonia) editor: builds its solution filter and runs its tests on Linux and Windows
   # (one matrix job), with the coverage of the Windows run. Builds on its own, so it only waits for the
   # path filter.
@@ -512,6 +529,7 @@ jobs:
       - VS-Package
       - iOS-Runtime
       - Android-Runtime
+      - MAUI-Embedding
       - Linux-Runtime
       - Windows-Runtime-D3D11
       - Windows-Runtime-D3D12
@@ -530,6 +548,7 @@ jobs:
       - Android-Tests-Game
       - EndUser-Tests
       - GameStudio-Screenshots
+      - GameStudio-Avalonia-Screenshots
       - Editor-Tests-Avalonia
       - Editor-Tests-Wpf
     if: always()

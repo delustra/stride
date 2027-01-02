@@ -49,8 +49,10 @@ public sealed class BepuSimulation : IDisposable
     private readonly List<BodyComponent> _fellAsleep = new();
     private DispatcherWrapper _threadDispatcher;
     private TimeSpan _remainingUpdateTime;
+    private int _solverSubStep;
     private TimeSpan _softStartRemainingDuration;
     private bool _softStartScheduled = false;
+    private bool _softStartActive = false;
     private UrlReference<Scene>? _associatedScene = null;
     private Scheduler? _scheduler;
     private AwaitRunner _preTickRunner = new();
@@ -286,7 +288,15 @@ public sealed class BepuSimulation : IDisposable
     /// Smaller values improve performance at the cost of stability and precision.
     /// </remarks>
     [Display(11, "Solver SubStep", CategoryConstraints)]
-    public int SolverSubStep { get => Simulation.Solver.SubstepCount; init => Simulation.Solver.SubstepCount = value; }
+    public int SolverSubStep
+    {
+        get => _solverSubStep;
+        init
+        {
+            _solverSubStep = value;
+            Simulation.Solver.SubstepCount = value;
+        }
+    }
 
     /// <summary>
     /// The duration for the SoftStart; when the simulation starts up, more <see cref="SolverSubStep"/>
@@ -301,8 +311,15 @@ public sealed class BepuSimulation : IDisposable
     /// <summary>
     /// Multiplier over <see cref="SolverSubStep"/> during Soft Start
     /// </summary>
+    /// <remarks>
+    /// Values below one are ignored.
+    /// </remarks>
     [Display(13, "SoftStart Substep factor", CategoryConstraints)]
-    public int SoftStartSubstepFactor { get; set; } = 4;
+    public int SoftStartSubstepFactor
+    {
+        get;
+        set => field = value >= 1 ? value : field;
+    } = 4;
 
     /// <summary>
     /// The amount of time between individual simulation steps/ticks, by default ~16.67 milliseconds which would run 60 ticks per second
@@ -375,6 +392,7 @@ public sealed class BepuSimulation : IDisposable
         var solveDescription = new SolveDescription(8, 1);
 
         Simulation = Simulation.Create(BufferPool, strideNarrowPhaseCallbacks, stridePoseIntegratorCallbacks, solveDescription);
+        _solverSubStep = Simulation.Solver.SubstepCount;
 
         Definitions.Colliders.HeightfieldCollisionTasks.Register(Simulation.NarrowPhase.CollisionTaskRegistry, Simulation.NarrowPhase.SweepTaskRegistry);
 
@@ -864,23 +882,6 @@ public sealed class BepuSimulation : IDisposable
              _remainingUpdateTime >= FixedTimeStep && processed < closestMaximumTimespan;
              _remainingUpdateTime -= FixedTimeStep, processed += FixedTimeStep)
         {
-            if (_softStartScheduled)
-            {
-                _softStartScheduled = false;
-                if (SoftStartDuration > TimeSpan.Zero)
-                {
-                    _softStartRemainingDuration = SoftStartDuration;
-                    Simulation.Solver.SubstepCount = SolverSubStep * SoftStartSubstepFactor;
-                }
-            }
-
-            bool turnOffSoftStart = false;
-            if (_softStartRemainingDuration > TimeSpan.Zero)
-            {
-                turnOffSoftStart = _softStartRemainingDuration <= FixedTimeStep;
-                _softStartRemainingDuration -= FixedTimeStep;
-            }
-
             float simTimeStepInSec = (float)FixedTimeStep.TotalSeconds;
 
             _preTickRunner.Run();
@@ -893,6 +894,26 @@ public sealed class BepuSimulation : IDisposable
 
             Dispatcher.ForBatched(Bodies.Count, new UpdatePreviousVelocities { Bodies = Bodies });
 
+            // Right before the step: until then the impulses are read with the count the last tick ran with
+            if (_softStartScheduled)
+            {
+                _softStartScheduled = false;
+                if (SoftStartDuration > TimeSpan.Zero)
+                    _softStartRemainingDuration = SoftStartDuration;
+            }
+
+            if (_softStartRemainingDuration > TimeSpan.Zero)
+            {
+                _softStartActive = true;
+                _softStartRemainingDuration -= FixedTimeStep;
+                Simulation.Solver.SubstepCount = _solverSubStep * SoftStartSubstepFactor;
+            }
+            else if (_softStartActive)
+            {
+                _softStartActive = false;
+                Simulation.Solver.SubstepCount = _solverSubStep;
+            }
+
             Simulation.Timestep(simTimeStepInSec, _threadDispatcher); //perform physic simulation using SimulationFixedStep
 
             float substepDuration = simTimeStepInSec / Simulation.Solver.SubstepCount;
@@ -900,12 +921,6 @@ public sealed class BepuSimulation : IDisposable
                 body.ReadSupportForce(substepDuration);
 
             ContactEvents.Flush(); //Fire event handler stuff.
-
-            if (turnOffSoftStart)
-            {
-                Simulation.Solver.SubstepCount = SolverSubStep / SoftStartSubstepFactor;
-                _softStartRemainingDuration = TimeSpan.Zero;
-            }
 
             SyncActiveTransformsWithPhysics();
 

@@ -242,12 +242,24 @@ namespace Stride.Rendering
                 commandList.SetDescriptorSets(0, descriptorSetsLocal);
 
                 // Draw
+                var instanceCount = renderMesh.InstanceCount;
+                var renderModel = renderMesh.RenderModel;
+                // Without instancing, the instance count is 0 and the mesh is drawn once
+                if (instanceCount > 0 && renderModel != null && renderModel.UsesInstanceLod)
+                {
+                    var lodView = renderNode.RenderView.LodView ?? renderNode.RenderView;
+                    instanceCount = renderModel.Instancing.GetInstanceCount(lodView, renderMesh.Mesh.LodLevel);
+                    // A level without instances must not fall through to the non-instanced draw
+                    if (instanceCount == 0)
+                        continue;
+                }
+
                 if (drawData.IndexBuffer == null)
                 {
                     if (drawData.IndirectArguments != null)
                         commandList.DrawInstanced(drawData.IndirectArguments, drawData.IndirectArgumentsOffset);
-                    else if (renderMesh.InstanceCount > 0)
-                        commandList.DrawInstanced(drawData.DrawCount, renderMesh.InstanceCount, drawData.StartLocation);
+                    else if (instanceCount > 0)
+                        commandList.DrawInstanced(drawData.DrawCount, instanceCount, drawData.StartLocation);
                     else
                         commandList.Draw(drawData.DrawCount, drawData.StartLocation);
                 }
@@ -255,8 +267,8 @@ namespace Stride.Rendering
                 {
                     if (drawData.IndirectArguments != null)
                         commandList.DrawIndexedInstanced(drawData.IndirectArguments, drawData.IndirectArgumentsOffset);
-                    else if (renderMesh.InstanceCount > 0)
-                        commandList.DrawIndexedInstanced(drawData.DrawCount, renderMesh.InstanceCount, drawData.StartLocation);
+                    else if (instanceCount > 0)
+                        commandList.DrawIndexedInstanced(drawData.DrawCount, instanceCount, drawData.StartLocation);
                     else
                         commandList.DrawIndexed(drawData.DrawCount, drawData.StartLocation);
                 }
